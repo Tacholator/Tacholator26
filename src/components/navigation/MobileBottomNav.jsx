@@ -124,17 +124,17 @@ export default function MobileBottomNav({ userId, currentPageName, isInstructor,
           );
         })}
 
-        {/* More — opens the navigation drawer */}
+        {/* Menu — opens the navigation drawer */}
         <button
           type="button"
           onClick={onOpenMenu}
-          aria-label="More"
+          aria-label="Menu"
           className="flex flex-col items-center justify-center flex-1 h-full relative transition-colors text-slate-500 active:text-[#071739]"
         >
           <div className="relative flex items-center justify-center w-9 h-9 rounded-full transition-colors">
             <Menu className="w-5 h-5 stroke-2" />
           </div>
-          <span className="text-[11px] mt-1 leading-tight text-center font-medium">More</span>
+          <span className="text-[11px] mt-1 leading-tight text-center font-medium">Menu</span>
         </button>
       </div>
     </div>,
