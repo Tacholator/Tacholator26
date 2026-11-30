@@ -11,7 +11,8 @@ import {
   BookMarked,
   CalendarDays,
   Menu,
-  UserRound
+  GraduationCap,
+  BookOpen
 } from 'lucide-react';
 
 const instructorNavItems = [
@@ -34,10 +35,10 @@ const instructorNavItems = [
     page: 'PupilList'
   },
   {
-    id: 'account',
-    label: 'Account',
-    icon: UserRound,
-    page: 'Account'
+    id: 'teaching',
+    label: 'My Teaching',
+    icon: GraduationCap,
+    page: 'InstructorMyTeaching'
   }
 ];
 
@@ -61,10 +62,10 @@ const pupilNavItems = [
     page: 'LearnerMyBookings'
   },
   {
-    id: 'account',
-    label: 'Account',
-    icon: UserRound,
-    page: 'Account'
+    id: 'learning',
+    label: 'My Learning',
+    icon: BookOpen,
+    page: 'LearnerMyLearning'
   }
 ];
 

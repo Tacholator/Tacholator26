@@ -45,6 +45,7 @@ const FreeBadge = ({ isActive }) => (
 );
 import { buildNavigation } from '@/components/navigation/roleBasedNav';
 import MobileBottomNav from '@/components/navigation/MobileBottomNav';
+import MobileAccountButton from '@/components/navigation/MobileAccountButton';
 import AccountProfilePanel from '@/components/account/AccountProfilePanel';
 import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/sheet';
 import AppDownloadBanner from '@/components/AppDownloadBanner';
@@ -502,10 +503,13 @@ export default function Layout({ children, currentPageName }) {
       </AnimatePresence>
 
       {/* Main Content */}
-      <main className="lg:pl-64 pb-nav-safe">
+      <main className="lg:pl-64 pb-nav-safe pt-14 lg:pt-0">
         <AppDownloadBanner />
         {children}
       </main>
+
+      {/* Mobile Account Button (top right) */}
+      <MobileAccountButton user={user} />
 
       {/* Mobile Bottom Navigation */}
       <MobileBottomNav 
