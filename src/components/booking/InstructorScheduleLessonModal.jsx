@@ -119,6 +119,7 @@ export default function InstructorScheduleLessonModal({
       const booking = await base44.entities.LessonBooking.create({
         instructorId: user.id,
         pupilId: selectedPupilId,
+        pupilEmail: pupil?.email,
         slotInstanceId: slotInstance.id,
         startAtUtc: slotInstance.startAtUtc,
         endAtUtc: slotInstance.endAtUtc,

@@ -90,6 +90,7 @@ export default function PupilNewSlotModal({ open, onOpenChange, instructorId, de
         const booking = await base44.entities.LessonBooking.create({
           instructorId: instId,
           pupilId: data.pupilId,
+          pupilEmail: pupil?.email,
           slotInstanceId: data.slotInstanceId || undefined,
           startAtUtc: data.startAtUtc,
           endAtUtc: data.endAtUtc,

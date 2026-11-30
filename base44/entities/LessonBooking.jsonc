@@ -10,6 +10,10 @@
       "type": "string",
       "description": "Reference to pupil user ID"
     },
+    "pupilEmail": {
+      "type": "string",
+      "description": "The pupil's email, copied at write time so the linked learner can read their own lessons"
+    },
     "startAtUtc": {
       "type": "string",
       "format": "date-time",
@@ -248,6 +252,9 @@
       "$or": [
         {
           "data.instructorId": "{{user.id}}"
+        },
+        {
+          "data.pupilEmail": "{{user.email}}"
         },
         {
           "created_by_id": "{{user.id}}"

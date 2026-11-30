@@ -154,6 +154,7 @@ export default function LearnerCalendar() {
       const booking = await base44.entities.LessonBooking.create({
         instructorId: pupil.instructorId,
         pupilId: pupil.id,
+        pupilEmail: pupil.email,
         startAtUtc: startMoment.utc().toISOString(),
         endAtUtc: endMoment.utc().toISOString(),
         durationHours,

@@ -211,6 +211,7 @@ export default function Calendar() {
       const booking = await base44.entities.LessonBooking.create({
         instructorId: currentUser.id,
         pupilId: data.pupilId,
+        pupilEmail: pupil?.email,
         slotInstanceId: data.slotInstanceId || undefined,
         startAtUtc: data.startAtUtc,
         endAtUtc: data.endAtUtc,

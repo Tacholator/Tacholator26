@@ -221,6 +221,7 @@ export default function NewLessonModal({ open, onOpenChange, defaultPupilId }) {
         const booking = await base44.entities.LessonBooking.create({
           instructorId: user.id,
           pupilId: selectedPupilId,
+          pupilEmail: selectedPupil?.email,
           startAtUtc,
           endAtUtc,
           durationHours: slotDuration,
