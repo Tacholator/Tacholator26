@@ -1,0 +1,40 @@
+{
+  "name": "Stamp Pupil Email on New Lessons",
+  "description": "Whenever a lesson is created, records the pupil's email on it so the learner can always see the lesson in their app, whichever screen or function created it.",
+  "trigger": {
+    "condition": null,
+    "config": {
+      "trigger_type": "entity",
+      "events": [
+        "create"
+      ],
+      "entity_name": "LessonBooking"
+    }
+  },
+  "definition": {
+    "document": {
+      "dsl": "1.0.0",
+      "name": "stamp_pupil_email_on_new_lessons",
+      "version": "1.0",
+      "namespace": "base44"
+    },
+    "do": [
+      {
+        "stamp_pupil_email": {
+          "call": "invoke_backend_function",
+          "with": {
+            "function_name": "syncPupilBookingEmail",
+            "args": {
+              "bookingId": "${ .trigger.entity_id }"
+            }
+          },
+          "then": "end",
+          "x-base44": {
+            "title": "Stamp pupil email on lesson",
+            "description": "Makes the lesson readable by the learner"
+          }
+        }
+      }
+    ]
+  }
+}

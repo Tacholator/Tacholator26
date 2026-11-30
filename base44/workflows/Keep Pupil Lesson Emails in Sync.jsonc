@@ -1,0 +1,40 @@
+{
+  "name": "Keep Pupil Lesson Emails in Sync",
+  "description": "When a pupil's email changes or their learner account is linked, updates the email on their existing lessons so they stay visible to the learner.",
+  "trigger": {
+    "condition": "${ ((.trigger.changed_fields // []) | index(\"email\") != null) or ((.trigger.changed_fields // []) | index(\"linkedUserId\") != null) }",
+    "config": {
+      "trigger_type": "entity",
+      "events": [
+        "update"
+      ],
+      "entity_name": "Pupil"
+    }
+  },
+  "definition": {
+    "document": {
+      "dsl": "1.0.0",
+      "name": "keep_pupil_lesson_emails_in_sync",
+      "version": "1.0",
+      "namespace": "base44"
+    },
+    "do": [
+      {
+        "sync_lesson_emails": {
+          "call": "invoke_backend_function",
+          "with": {
+            "function_name": "syncPupilBookingEmail",
+            "args": {
+              "pupilId": "${ .trigger.entity_id }"
+            }
+          },
+          "then": "end",
+          "x-base44": {
+            "title": "Re-stamp pupil email on their lessons",
+            "description": "Keeps existing lessons visible after an email change"
+          }
+        }
+      }
+    ]
+  }
+}
