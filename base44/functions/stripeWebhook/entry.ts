@@ -1,6 +1,17 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.6';
 import Stripe from 'npm:stripe@17.5.0';
 import { computeStripeFee } from '../../shared/stripeFees.ts';
+import {
+  buildSubscriptionState,
+  isInvoiceOlderThan,
+  isOlderSubscriptionState,
+  isProtectedByExisting,
+  isZeroValueInvoice,
+  resolveInvoicePaidAt,
+  resolveInvoiceSubscriptionId,
+  resolveProItem,
+  toIsoFromUnix
+} from '../../shared/subscriptionSync.ts';
 
 const stripe = new Stripe(Deno.env.get('STRIPE_SECRET_KEY'), {
   apiVersion: '2024-11-20.acacia'
@@ -119,6 +130,7 @@ async function processWebhookEvent(event, base44) {
       return await handlePaymentIntentSucceeded(data, base44);
     
     case 'invoice.paid':
+    case 'invoice.payment_succeeded':
       return await handleInvoicePaid(data, base44);
     
     case 'charge.refunded':
@@ -131,6 +143,8 @@ async function processWebhookEvent(event, base44) {
       return await handleSubscriptionCreated(data, base44);
     
     case 'customer.subscription.updated':
+    case 'customer.subscription.paused':
+    case 'customer.subscription.resumed':
       return await handleSubscriptionUpdated(data, base44);
     
     case 'customer.subscription.deleted':
@@ -320,9 +334,43 @@ async function handlePaymentIntentSucceeded(paymentIntent, base44) {
 
 async function handleInvoicePaid(invoice, base44) {
   console.log('Processing invoice.paid:', invoice.id);
-  
-  // Not currently used - Stripe invoices handled separately
-  return { success: true, skipped: true };
+
+  const subscriptionId = resolveInvoiceSubscriptionId(invoice);
+  if (!subscriptionId) {
+    return { success: true, skipped: 'no_subscription' };
+  }
+
+  // Only Instructor Pro invoices are recorded here; test centre and other
+  // product invoices have no matching record and are left untouched.
+  const existing = await base44.asServiceRole.entities.UserSubscription.filter({
+    stripeSubscriptionId: subscriptionId
+  });
+  if (existing.length === 0) {
+    return { success: true, skipped: 'not_an_instructor_subscription' };
+  }
+
+  const record = existing[0];
+
+  // A duplicate or older invoice notification must not overwrite a newer payment.
+  if (isInvoiceOlderThan(invoice, record.lastPaymentAt)) {
+    console.warn(`Skipping older invoice ${invoice.id} for subscription ${subscriptionId}`);
+    return { success: true, skipped: 'older_invoice' };
+  }
+
+  const paidAt = resolveInvoicePaidAt(invoice);
+  const data: Record<string, unknown> = { lastPaymentStatus: 'succeeded' };
+  if (paidAt) data.lastPaymentAt = paidAt;
+
+  await base44.asServiceRole.entities.UserSubscription.update(record.id, data);
+
+  // A zero-value invoice (trial or fully discounted) is a legitimate payment
+  // but collects no revenue, so nothing is recorded as money received.
+  const zeroValue = isZeroValueInvoice(invoice);
+  console.log(zeroValue
+    ? `Recorded zero-value paid invoice ${invoice.id} (no revenue collected)`
+    : `Recorded successful payment for invoice ${invoice.id}`);
+
+  return { success: true, zeroValue };
 }
 
 async function handleChargeRefunded(charge, base44) {
@@ -413,44 +461,39 @@ async function handleSubscriptionCreated(subscription, base44) {
     return await upsertCityVideoSubscription(subscription, base44, userId, cityId);
   }
 
-  const statusMap = { trialing: 'trialing', active: 'active', past_due: 'past_due', canceled: 'cancelled' };
-  const status = statusMap[subscription.status] || 'active';
-  const billingPeriod = subscription.metadata?.billingPeriod || 'monthly';
-
-  const toIso = (ts) => (ts != null ? new Date(ts * 1000).toISOString() : null);
-
-  // When trialing, the paid period hasn't started yet.
-  // currentPeriodStart should be when the trial ends (i.e. when billing begins).
-  let currentPeriodStartAt, currentPeriodEndAt;
-  if (status === 'trialing' && subscription.trial_end) {
-    const trialEndDate = new Date(subscription.trial_end * 1000);
-    currentPeriodStartAt = trialEndDate.toISOString();
-    // Calculate period end based on billing period
-    const periodEnd = new Date(trialEndDate);
-    if (billingPeriod === 'yearly') {
-      periodEnd.setFullYear(periodEnd.getFullYear() + 1);
-    } else {
-      periodEnd.setMonth(periodEnd.getMonth() + 1);
-    }
-    currentPeriodEndAt = periodEnd.toISOString();
-  } else {
-    currentPeriodStartAt = toIso(subscription.current_period_start);
-    currentPeriodEndAt = toIso(subscription.current_period_end);
+  // Only recognised Instructor Pro prices may create a subscription record.
+  // Test centre and other products stay in their own entities.
+  if (!resolveProItem(subscription)) {
+    console.warn(`Subscription ${subscription.id} is not an Instructor Pro price; skipping`);
+    return { success: true, skipped: 'not_an_instructor_pro_subscription' };
   }
 
-  const data = {
-    userId,
-    stripeSubscriptionId: subscription.id,
-    stripeCustomerId: subscription.customer,
-    status,
-    billingPeriod,
-    trialStartAt: toIso(subscription.trial_start),
-    trialEndAt: toIso(subscription.trial_end),
-    currentPeriodStartAt,
-    currentPeriodEndAt,
-  };
+  const state = buildSubscriptionState(subscription);
+  if (!state.status) {
+    console.warn(`Unrecognised subscription status "${state.rawStatus}" for ${subscription.id}`);
+  }
 
   const existing = await base44.asServiceRole.entities.UserSubscription.filter({ userId });
+
+  // A second subscription must never replace one that is still granting access.
+  if (existing.length > 0 && isProtectedByExisting(existing[0], subscription.id)) {
+    console.warn(`Skipping created event for ${subscription.id}: user already holds valid subscription ${existing[0].stripeSubscriptionId}`);
+    return { success: true, skipped: 'existing_valid_subscription' };
+  }
+
+  const data: Record<string, unknown> = {
+    userId,
+    stripeSubscriptionId: subscription.id,
+    stripeCustomerId: state.customerId || existing[0]?.stripeCustomerId || null,
+    status: state.status || existing[0]?.status || 'none',
+    billingPeriod: state.billingPeriod || existing[0]?.billingPeriod || 'monthly',
+    trialStartAt: state.trialStart,
+    trialEndAt: state.trialEnd,
+    currentPeriodStartAt: state.periodStart,
+    currentPeriodEndAt: state.periodEnd,
+    cancelAtPeriodEnd: state.cancelAtPeriodEnd
+  };
+
   if (existing.length > 0) {
     await base44.asServiceRole.entities.UserSubscription.update(existing[0].id, data);
   } else {
@@ -477,41 +520,44 @@ async function handleSubscriptionUpdated(subscription, base44) {
     return { success: true };
   }
 
-  const statusMap = { trialing: 'trialing', active: 'active', past_due: 'past_due', canceled: 'cancelled' };
-  const status = statusMap[subscription.status] || 'active';
-
+  // Match on the subscription id only. Never fall back to the user id: an event
+  // for a superseded subscription must not overwrite the current record.
   const existing = await base44.asServiceRole.entities.UserSubscription.filter({ stripeSubscriptionId: subscription.id });
   if (existing.length === 0) {
-    // Fall back to userId if available
-    const userId = subscription.metadata?.userId;
-    if (userId) return await handleSubscriptionCreated(subscription, base44);
-    return { success: true };
-  }
-
-  const billingPeriod = existing[0].billingPeriod || 'monthly';
-  let currentPeriodStartAt, currentPeriodEndAt;
-  if (status === 'trialing' && subscription.trial_end) {
-    const trialEndDate = new Date(subscription.trial_end * 1000);
-    currentPeriodStartAt = trialEndDate.toISOString();
-    const periodEnd = new Date(trialEndDate);
-    if (billingPeriod === 'yearly') {
-      periodEnd.setFullYear(periodEnd.getFullYear() + 1);
-    } else {
-      periodEnd.setMonth(periodEnd.getMonth() + 1);
+    // A missing record for a Pro subscription is a real anomaly, so the event is
+    // failed for reconciliation. Other products are skipped without noise.
+    if (resolveProItem(subscription)) {
+      throw new Error(`No UserSubscription record matches Instructor Pro subscription ${subscription.id}; flagged for reconciliation`);
     }
-    currentPeriodEndAt = periodEnd.toISOString();
-  } else {
-    currentPeriodStartAt = new Date(subscription.current_period_start * 1000).toISOString();
-    currentPeriodEndAt = new Date(subscription.current_period_end * 1000).toISOString();
+    console.warn(`Subscription ${subscription.id} is not a recognised Instructor Pro subscription; skipping`);
+    return { success: true, skipped: 'not_an_instructor_pro_subscription' };
   }
 
-  await base44.asServiceRole.entities.UserSubscription.update(existing[0].id, {
-    status,
-    trialEndAt: subscription.trial_end ? new Date(subscription.trial_end * 1000).toISOString() : null,
-    currentPeriodStartAt,
-    currentPeriodEndAt,
-    cancelAtPeriodEnd: subscription.cancel_at_period_end || false,
-  });
+  const record = existing[0];
+  const state = buildSubscriptionState(subscription);
+
+  if (isOlderSubscriptionState(state, record)) {
+    console.warn(`Skipping older state for subscription ${subscription.id}`);
+    return { success: true, skipped: 'older_subscription_state' };
+  }
+
+  const data: Record<string, unknown> = {
+    stripeCustomerId: state.customerId || record.stripeCustomerId || null,
+    trialStartAt: state.trialStart || record.trialStartAt || null,
+    trialEndAt: state.trialEnd || record.trialEndAt || null,
+    currentPeriodStartAt: state.periodStart || record.currentPeriodStartAt || null,
+    currentPeriodEndAt: state.periodEnd || record.currentPeriodEndAt || null,
+    cancelAtPeriodEnd: state.cancelAtPeriodEnd
+  };
+
+  if (state.status) {
+    data.status = state.status;
+    if (state.status === 'cancelled' && state.endedAt) data.cancelledAt = state.endedAt;
+  } else {
+    console.warn(`Unrecognised subscription status "${state.rawStatus}" for ${subscription.id}; status left unchanged`);
+  }
+
+  await base44.asServiceRole.entities.UserSubscription.update(record.id, data);
   return { success: true };
 }
 
@@ -530,26 +576,51 @@ async function handleSubscriptionDeleted(subscription, base44) {
   }
 
   const existing = await base44.asServiceRole.entities.UserSubscription.filter({ stripeSubscriptionId: subscription.id });
-  if (existing.length > 0) {
-    await base44.asServiceRole.entities.UserSubscription.update(existing[0].id, {
-      status: 'cancelled',
-      cancelledAt: new Date().toISOString(),
-      cancelAtPeriodEnd: false
-    });
+  if (existing.length === 0) {
+    console.warn(`No UserSubscription record matches deleted subscription ${subscription.id}`);
+    return { success: true, skipped: 'unknown_subscription' };
   }
+
+  const state = buildSubscriptionState(subscription);
+
+  // Termination is distinct from a scheduled cancellation: the record keeps its
+  // period history but no longer grants access.
+  await base44.asServiceRole.entities.UserSubscription.update(existing[0].id, {
+    status: 'cancelled',
+    cancelledAt: state.endedAt || new Date().toISOString(),
+    cancelAtPeriodEnd: false
+  });
   return { success: true };
 }
 
 async function handleInvoicePaymentFailed(invoice, base44) {
   console.log('Processing invoice.payment_failed:', invoice.id);
-  if (!invoice.subscription) return { success: true };
-  const existing = await base44.asServiceRole.entities.UserSubscription.filter({ stripeSubscriptionId: invoice.subscription });
-  if (existing.length > 0) {
-    await base44.asServiceRole.entities.UserSubscription.update(existing[0].id, {
-      status: 'past_due',
-      lastPaymentStatus: 'failed',
-      lastPaymentAt: new Date().toISOString()
-    });
+
+  const subscriptionId = resolveInvoiceSubscriptionId(invoice);
+  if (!subscriptionId) return { success: true, skipped: 'no_subscription' };
+
+  const existing = await base44.asServiceRole.entities.UserSubscription.filter({
+    stripeSubscriptionId: subscriptionId
+  });
+  if (existing.length === 0) {
+    return { success: true, skipped: 'not_an_instructor_subscription' };
   }
+
+  const record = existing[0];
+
+  // A duplicate or older failure must not overwrite a newer successful payment.
+  if (isInvoiceOlderThan(invoice, record.lastPaymentAt)) {
+    console.warn(`Skipping older failed invoice ${invoice.id} for subscription ${subscriptionId}`);
+    return { success: true, skipped: 'older_invoice' };
+  }
+
+  const data: Record<string, unknown> = { lastPaymentStatus: 'failed' };
+  const failedAt = toIsoFromUnix(invoice.created);
+  if (failedAt) data.lastPaymentAt = failedAt;
+  if (record.status !== 'cancelled' && record.status !== 'expired') {
+    data.status = 'past_due';
+  }
+
+  await base44.asServiceRole.entities.UserSubscription.update(record.id, data);
   return { success: true };
 }
