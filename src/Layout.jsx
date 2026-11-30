@@ -47,6 +47,7 @@ import { buildNavigation } from '@/components/navigation/roleBasedNav';
 import MobileBottomNav from '@/components/navigation/MobileBottomNav';
 import MobileAccountButton from '@/components/navigation/MobileAccountButton';
 import MobileMenuButton from '@/components/navigation/MobileMenuButton';
+import MobileNotificationButton from '@/components/navigation/MobileNotificationButton';
 import AccountProfilePanel from '@/components/account/AccountProfilePanel';
 import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/sheet';
 import AppDownloadBanner from '@/components/AppDownloadBanner';
@@ -511,6 +512,9 @@ export default function Layout({ children, currentPageName }) {
 
       {/* Mobile Menu Button (top left) */}
       <MobileMenuButton onClick={() => setMobileMenuOpen(true)} />
+
+      {/* Mobile Notifications Button (top right, left of account) */}
+      <MobileNotificationButton count={unreadNotificationsCount} isInstructor={isInstructor} />
 
       {/* Mobile Account Button (top right) */}
       <MobileAccountButton user={user} />
