@@ -506,7 +506,7 @@ export default function Layout({ children, currentPageName }) {
       </AnimatePresence>
 
       {/* Main Content */}
-      <main className="lg:pl-64 pb-nav-safe pt-14 lg:pt-0">
+      <main className="lg:pl-64 pb-nav-safe pt-[4.25rem] lg:pt-0">
         <AppDownloadBanner />
         {children}
       </main>
