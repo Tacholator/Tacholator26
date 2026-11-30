@@ -328,6 +328,14 @@ export function customerBelongsToUser(customer: any, userId: string): boolean {
 }
 
 /** Maps provider failures to a safe HTTP response. */
+/**
+ * An upgrade is only a paid upgrade when the provider confirms a settled
+ * subscription. Incomplete and past-due results mean the money was not taken.
+ */
+export function isPaidUpgradeStatus(status: unknown): boolean {
+  return status === 'active' || status === 'trialing';
+}
+
 export function classifyStripeError(error: any): { status: number; message: string } {
   const type = error?.type;
   const statusCode = error?.statusCode;

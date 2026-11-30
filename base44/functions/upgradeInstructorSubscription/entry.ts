@@ -2,6 +2,7 @@ import { createClientFromRequest } from 'npm:@base44/sdk@0.8.23';
 import Stripe from 'npm:stripe@17.5.0';
 import {
   isBlockingLocalStatus,
+  isPaidUpgradeStatus,
   isUpgradeEligible,
   subscriptionBelongsToUser,
   billingPeriodForSubscription,
@@ -85,6 +86,16 @@ export default async function (req) {
     if (state.trialEnd) data.trialEndAt = state.trialEnd;
 
     await base44.asServiceRole.entities.UserSubscription.update(record.id, data);
+
+    // A proration payment that was not taken leaves the subscription incomplete
+    // or past due. That is a real, synced state, but it is not a paid upgrade.
+    if (!isPaidUpgradeStatus(updated.status)) {
+      return Response.json({
+        success: false,
+        code: 'upgrade_incomplete',
+        error: 'Your upgrade did not complete because the payment was not taken. Please check your payment method and try again.'
+      }, { status: 402 });
+    }
 
     return Response.json({ success: true, billingPeriod: period || null });
   } catch (error) {

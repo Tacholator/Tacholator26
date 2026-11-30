@@ -3,6 +3,7 @@ import { useNavigate, Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { base44 } from '@/api/base44Client';
 import { createPageUrl } from '@/utils';
+import { hasVerifiedPricing } from '@/lib/subscriptionPricing';
 import { ArrowLeft } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -73,7 +74,7 @@ export default function InstructorSubscription() {
 
   // Amounts actually configured on the Stripe prices, so the offer shown before
   // payment matches what will be charged.
-  const { data: pricing } = useQuery({
+  const { data: pricing, isLoading: isPricingLoading } = useQuery({
     queryKey: ['instructorPlanPricing'],
     queryFn: async () => (await base44.functions.invoke('getInstructorPlanPricing', {})).data,
     enabled: !!user?.id,
@@ -81,11 +82,15 @@ export default function InstructorSubscription() {
     retry: false,
   });
 
-  const monthlyLabel = pricing?.monthly?.label || '£9.99';
-  const yearlyLabel = pricing?.yearly?.label || '£99.99';
+  // Purchasing stays closed until Stripe confirms both amounts, so an unverified
+  // price is never shown as the amount payable.
+  const pricingReady = hasVerifiedPricing(pricing);
+  const pricingPending = isPricingLoading;
   const priceCurrency = (pricing?.monthly?.currency || 'gbp').toUpperCase();
-  const monthlyAmount = pricing?.monthly?.amount ?? 999;
-  const yearlyAmount = pricing?.yearly?.amount ?? 9999;
+  const monthlyLabel = pricingReady ? pricing.monthly.label : null;
+  const yearlyLabel = pricingReady ? pricing.yearly.label : null;
+  const monthlyAmount = pricingReady ? pricing.monthly.amount : 0;
+  const yearlyAmount = pricingReady ? pricing.yearly.amount : 0;
   const money = (pence) => {
     try {
       return new Intl.NumberFormat('en-GB', { style: 'currency', currency: priceCurrency }).format(pence / 100);
@@ -97,12 +102,14 @@ export default function InstructorSubscription() {
 
   const plans = PLAN_META.map((plan) => ({
     ...plan,
-    price: plan.id === 'monthly' ? monthlyLabel : yearlyLabel,
-    annualEquivalent: plan.id === 'monthly'
-      ? `${money(monthlyAmount * 12)}/year`
-      : yearlySaving > 0
-        ? `Save ${money(yearlySaving)} vs monthly`
-        : 'Billed annually',
+    price: pricingReady ? (plan.id === 'monthly' ? monthlyLabel : yearlyLabel) : '—',
+    annualEquivalent: !pricingReady
+      ? (pricingPending ? 'Checking price…' : 'Price unavailable')
+      : plan.id === 'monthly'
+        ? `${money(monthlyAmount * 12)}/year`
+        : yearlySaving > 0
+          ? `Save ${money(yearlySaving)} vs monthly`
+          : 'Billed annually',
   }));
 
   useEffect(() => {
@@ -124,6 +131,10 @@ export default function InstructorSubscription() {
   }, [confirming]);
 
   const handleStartTrial = async (billingPeriod) => {
+    if (!pricingReady) {
+      setErrorMessage('Pricing could not be verified, so checkout is closed. Please try again in a moment.');
+      return;
+    }
     setErrorMessage('');
     setSubscribing(billingPeriod);
     try {
@@ -147,7 +158,7 @@ export default function InstructorSubscription() {
       const res = await base44.functions.invoke('upgradeInstructorSubscription', {});
       if (res.data?.success) {
         await refetchSub();
-        setSuccessMessage(`You have been upgraded to the Annual plan (${yearlyLabel}/year).`);
+        setSuccessMessage(`You have been upgraded to the Annual plan${yearlyLabel ? ` (${yearlyLabel}/year)` : ''}.`);
       } else {
         setErrorMessage(res.data?.error || 'The upgrade could not be completed.');
       }
@@ -195,11 +206,15 @@ export default function InstructorSubscription() {
   };
 
   // If status is still 'trialing' but trial has ended, treat it as active (webhook may have been delayed)
-  const trialHasEnded = subscription?.trialEndAt && new Date(subscription.trialEndAt) < new Date();
-  const isTrialing = subscription?.status === 'trialing' && !trialHasEnded;
-  const isActive = subscription?.status === 'active' || (subscription?.status === 'trialing' && trialHasEnded);
+  const trialEndsAt = Date.parse(subscription?.trialEndAt);
+  const hasTrialDate = Number.isFinite(trialEndsAt);
+  const trialHasEnded = hasTrialDate && trialEndsAt < Date.now();
+  // A trial needs a verified end date, and an elapsed one is not active access.
+  const isTrialing = subscription?.status === 'trialing' && hasTrialDate && !trialHasEnded;
+  // An elapsed trial is not an active subscription: access needs a paid period.
+  const isActive = subscription?.status === 'active';
   const isMonthly = subscription?.billingPeriod === 'monthly';
-  const canUpgrade = (isActive || isTrialing) && isMonthly;
+  const canUpgrade = (isActive || isTrialing) && isMonthly && pricingReady;
   const isCancelled = subscription?.status === 'cancelled';
   const hadSubscription = !!subscription && (subscription.status !== 'none' || !!subscription.stripeSubscriptionId);
   const isPastDue = subscription?.status === 'past_due';
@@ -282,7 +297,9 @@ export default function InstructorSubscription() {
                       )}
                     </div>
                     <p className="text-slate-600 text-sm">
-                      {subscription?.billingPeriod === 'yearly' ? `Annual Plan — ${yearlyLabel}/year` : `Monthly Plan — ${monthlyLabel}/month`}
+                      {subscription?.billingPeriod === 'yearly'
+                        ? `Annual Plan${yearlyLabel ? ` — ${yearlyLabel}/year` : ''}`
+                        : `Monthly Plan${monthlyLabel ? ` — ${monthlyLabel}/month` : ''}`}
                     </p>
                     {isTrialing && (
                       <p className="text-[#F7B602] font-semibold text-sm mt-1">
@@ -335,6 +352,9 @@ export default function InstructorSubscription() {
             )}
             {isCancelled && (
               <p className="text-slate-500 text-sm">Your subscription has ended. Choose a plan to reactivate.</p>
+            )}
+            {subscription?.status === 'trialing' && trialHasEnded && (
+              <p className="text-slate-500 text-sm">Your free trial has ended. Choose a plan to continue.</p>
             )}
           </div>
         )}
@@ -417,12 +437,14 @@ export default function InstructorSubscription() {
                   ) : !hasValidSub ? (
                     <Button
                       onClick={() => handleStartTrial(plan.id)}
-                      disabled={!!subscribing}
+                      disabled={!!subscribing || !pricingReady}
                       className={`w-full mt-2 ${plan.badge ? 'bg-[#F7B602] text-[#071739] hover:bg-[#d99f02]' : 'bg-[#071739] text-white hover:bg-[#0a1f4e]'}`}
                     >
                       {subscribing === plan.id
                         ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Redirecting to Stripe...</>
-                        : hadSubscription ? 'Continue to Checkout' : 'Start 3-Day Free Trial'
+                        : !pricingReady
+                          ? (pricingPending ? 'Checking price…' : 'Pricing unavailable')
+                          : hadSubscription ? 'Continue to Checkout' : 'Start 3-Day Free Trial'
                       }
                     </Button>
                   ) : null}

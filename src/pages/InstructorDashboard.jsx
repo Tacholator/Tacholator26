@@ -405,7 +405,11 @@ export default function InstructorDashboard() {
         <div className="space-y-4">
 
           {/* Subscription Upgrade Card - Show if no active subscription */}
-          {isSubscriptionReady && (!subscription || (subscription.status !== 'active' && subscription.status !== 'trialing' && subscription.status !== 'grace')) ? (
+          {isSubscriptionReady && !(
+            subscription?.status === 'active' ||
+            subscription?.status === 'grace' ||
+            (subscription?.status === 'trialing' && !!subscription?.trialEndAt && new Date(subscription.trialEndAt) > new Date())
+          ) ? (
             <Card className="bg-gradient-to-r from-[#F7B602] to-amber-500 border-0 shadow-md overflow-hidden">
               <CardContent className="p-6">
                 <div className="flex items-start justify-between gap-4">
