@@ -23,9 +23,11 @@ import { progressStates, drivingSkillsSections, mockTests } from './drivingSkill
 import { ChevronRight, Loader2, Edit2, Award, CheckSquare, Square } from 'lucide-react';
 import moment from 'moment';
 import { Checkbox } from '@/components/ui/checkbox';
+import { useProgressRealtime } from '@/hooks/useProgressRealtime';
 
 export default function PupilProgressTracker({ pupilId, instructorId, isInstructor = true }) {
   const queryClient = useQueryClient();
+  useProgressRealtime(pupilId);
   const [selectedSkill, setSelectedSkill] = useState(null);
   const [notes, setNotes] = useState('');
   const [editingMockTest, setEditingMockTest] = useState(null);
@@ -82,6 +84,7 @@ export default function PupilProgressTracker({ pupilId, instructorId, isInstruct
       } else {
         return base44.entities.DrivingSkillProgress.create({
           pupilId,
+          pupilEmail: pupil?.email || null,
           instructorId,
           skillId,
           progressState,
@@ -105,6 +108,7 @@ export default function PupilProgressTracker({ pupilId, instructorId, isInstruct
       } else {
         return base44.entities.MockTestResult.create({
           pupilId,
+          pupilEmail: pupil?.email || null,
           instructorId,
           mockTestId,
           ...data
@@ -174,6 +178,7 @@ export default function PupilProgressTracker({ pupilId, instructorId, isInstruct
         } else {
           await base44.entities.DrivingSkillProgress.create({
             pupilId,
+            pupilEmail: pupil?.email || null,
             instructorId,
             skillId,
             progressState: 'independent',

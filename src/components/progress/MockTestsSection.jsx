@@ -21,7 +21,7 @@ const RESULT_STYLES = {
   "Needs More Practice": "bg-yellow-100 text-yellow-800"
 };
 
-export default function MockTestsSection({ pupilId }) {
+export default function MockTestsSection({ pupilId, pupilEmail }) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const navigate = useNavigate();
@@ -54,7 +54,7 @@ export default function MockTestsSection({ pupilId }) {
       if (editingMock) {
         return base44.entities.MockTestResult.update(editingMock.id, data);
       }
-      return base44.entities.MockTestResult.create({ ...data, pupilId });
+      return base44.entities.MockTestResult.create({ ...data, pupilId, pupilEmail: pupilEmail || null });
     },
     onSuccess: () => {
       queryClient.invalidateQueries(['mockTests', pupilId]);

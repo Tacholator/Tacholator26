@@ -6,6 +6,10 @@
       "type": "string",
       "description": "Reference to the pupil"
     },
+    "pupilEmail": {
+      "type": "string",
+      "description": "The pupil's email, copied at write time so the linked learner can read their own progress"
+    },
     "instructorId": {
       "type": "string",
       "description": "Reference to the instructor"
@@ -57,6 +61,9 @@
       "$or": [
         {
           "data.instructorId": "{{user.id}}"
+        },
+        {
+          "data.pupilEmail": "{{user.email}}"
         },
         {
           "created_by_id": "{{user.id}}"

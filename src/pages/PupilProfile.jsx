@@ -1302,7 +1302,7 @@ export default function PupilProfile() {
                           />
                         </TabsContent>
                         <TabsContent value="mocktests">
-                          <MockTestsSection pupilId={pupilId} />
+                          <MockTestsSection pupilId={pupilId} pupilEmail={pupil?.email} />
                           <McqResultsSummary pupilId={pupilId} />
                         </TabsContent>
                       </Tabs>

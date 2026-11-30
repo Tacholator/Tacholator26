@@ -157,6 +157,7 @@ export default function BookingSummaryModal({
             lessonId: booking.id,
             diaryEntryId: diaryEntryId,
             pupilId: booking.pupilId,
+            pupilEmail: pupil?.email || null,
             instructorId: booking.instructorId,
             topicId: topic.topicId,
             topicName: topic.topicName,
@@ -257,6 +258,7 @@ export default function BookingSummaryModal({
             lessonId: booking.id,
             diaryEntryId: diaryEntryId,
             pupilId: booking.pupilId,
+            pupilEmail: pupil?.email || null,
             instructorId: booking.instructorId,
             topicId: topic.topicId,
             topicName: topic.topicName,
@@ -305,6 +307,7 @@ export default function BookingSummaryModal({
         } else {
           await base44.entities.TopicHoursLog.create({
             pupilId: booking.pupilId,
+            pupilEmail: pupil?.email || null,
             instructorId: booking.instructorId,
             topicId: topic.topicId,
             topicName: topic.topicName,

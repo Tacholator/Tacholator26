@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { base44 } from '@/api/base44Client';
+import { useProgressRealtime } from '@/hooks/useProgressRealtime';
 import { motion } from 'framer-motion';
 import { Link } from 'react-router-dom';
 import { createPageUrl } from '@/utils';
@@ -206,6 +207,8 @@ export default function LearnerDashboard() {
     queryFn: () => base44.entities.DrivingSkillProgress.filter({ pupilId: pupil.id }),
     enabled: !!pupil?.id
   });
+
+  useProgressRealtime(pupil?.id);
 
   const { data: messages = [] } = useQuery({
     queryKey: ['messages', pupil?.id],
