@@ -90,16 +90,61 @@ export default function MockTestsSection({ pupilId, pupilEmail }) {
     <>
       <div className="space-y-4">
         {/* Start Mock Test Button */}
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-slate-500">Quick mock test results below, or start a full detailed report.</p>
-          <Button
-            onClick={() => navigate(`/MockTestReportForm?learnerId=${pupilId}`)}
-            className="bg-[#071739] text-white hover:bg-[#071739]/90 font-semibold shrink-0"
-          >
-            <ClipboardList className="w-4 h-4 mr-2" />
-            Start Mock Test
-          </Button>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button
+              variant="outline"
+              onClick={() => {
+                setEditingMock(null);
+                setFormData({ mockTestId: 'mock_1', result: 'pass', instructorComments: '', pupilComments: '', testDate: '' });
+                setShowModal(true);
+              }}
+              className="font-semibold"
+            >
+              <Plus className="w-4 h-4 mr-2" />
+              Add Result
+            </Button>
+            <Button
+              onClick={() => navigate(`/MockTestReportForm?learnerId=${pupilId}`)}
+              className="bg-[#071739] text-white hover:bg-[#071739]/90 font-semibold"
+            >
+              <ClipboardList className="w-4 h-4 mr-2" />
+              Start Mock Test
+            </Button>
+          </div>
         </div>
+
+        {/* Quick Mock Test Results */}
+        {mockTests.length > 0 && (
+          <div className="space-y-3">
+            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide">Mock Test Results</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {[...mockTests].sort((a, b) => (a.mockTestId || '').localeCompare(b.mockTestId || '')).map(mock => (
+                <div key={mock.id} className="rounded-xl border-2 border-slate-200 bg-white p-4">
+                  <div className="flex items-start justify-between gap-2 mb-2">
+                    <span className="text-sm font-semibold text-slate-700">
+                      {mockTestLabels[mock.mockTestId] || mock.mockTestId}
+                    </span>
+                    <Badge className={`text-xs shrink-0 ${mock.result === 'pass' ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
+                      {mock.result === 'pass' ? 'Pass' : 'Fail'}
+                    </Badge>
+                  </div>
+                  {mock.testDate && (
+                    <p className="text-xs text-slate-500 mb-2">{moment(mock.testDate).format('D MMM YYYY')}</p>
+                  )}
+                  {mock.instructorComments && (
+                    <p className="text-xs text-slate-600 mb-3">{mock.instructorComments}</p>
+                  )}
+                  <Button variant="outline" size="sm" onClick={() => handleEdit(mock)} className="text-xs h-7 px-2">
+                    <Edit className="w-3 h-3 mr-1" />
+                    Edit
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Full Mock Test Reports */}
         {sortedReports.length > 0 && (
