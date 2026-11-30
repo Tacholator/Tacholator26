@@ -48,6 +48,7 @@ import MobileBottomNav from '@/components/navigation/MobileBottomNav';
 import MobileAccountButton from '@/components/navigation/MobileAccountButton';
 import MobileMenuButton from '@/components/navigation/MobileMenuButton';
 import MobileNotificationButton from '@/components/navigation/MobileNotificationButton';
+import MobileTopBar from '@/components/navigation/MobileTopBar';
 import AccountProfilePanel from '@/components/account/AccountProfilePanel';
 import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/sheet';
 import AppDownloadBanner from '@/components/AppDownloadBanner';
@@ -509,6 +510,9 @@ export default function Layout({ children, currentPageName }) {
         <AppDownloadBanner />
         {children}
       </main>
+
+      {/* Mobile Top Bar (blurred backdrop behind the top buttons) */}
+      <MobileTopBar />
 
       {/* Mobile Menu Button (top left) */}
       <MobileMenuButton onClick={() => setMobileMenuOpen(true)} />
