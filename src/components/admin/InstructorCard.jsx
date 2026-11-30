@@ -2,47 +2,40 @@ import React from 'react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Car, Users, ChevronRight, CreditCard, CheckCircle, Clock, AlertTriangle, XCircle, Minus } from 'lucide-react';
-import moment from 'moment';
+import { getSubscriptionDisplay, formatSubscriptionDate } from '@/lib/subscriptionDisplay';
 
-function SubscriptionBadge({ status }) {
-  const config = {
-    active: { label: 'Active', className: 'bg-emerald-100 text-emerald-700', icon: CheckCircle },
-    trialing: { label: 'Free Trial', className: 'bg-[#F7B602]/20 text-[#071739]', icon: Clock },
-    past_due: { label: 'Past Due', className: 'bg-orange-100 text-orange-700', icon: AlertTriangle },
-    grace: { label: 'Grace Period', className: 'bg-orange-100 text-orange-700', icon: AlertTriangle },
-    cancelled: { label: 'Cancelled', className: 'bg-slate-100 text-slate-600', icon: XCircle },
-    expired: { label: 'Expired', className: 'bg-red-100 text-red-700', icon: XCircle },
-    none: { label: 'No Plan', className: 'bg-slate-100 text-slate-500', icon: Minus },
-  };
+const STATUS_ICONS = {
+  active: CheckCircle,
+  trialing: Clock,
+  past_due: AlertTriangle,
+  grace: AlertTriangle,
+  cancelled: XCircle,
+  expired: XCircle,
+  none: Minus,
+  unavailable: AlertTriangle,
+};
 
-  const c = config[status] || config.none;
-  const Icon = c.icon;
+function SubscriptionBadge({ display }) {
+  const Icon = STATUS_ICONS[display.status] || Minus;
 
   return (
-    <Badge className={`${c.className} flex items-center gap-1 text-xs`}>
+    <Badge className={`${display.badgeClass} flex items-center gap-1 text-xs`}>
       <Icon className="w-3 h-3" />
-      {c.label}
+      {display.label}
     </Badge>
   );
 }
 
-export default function InstructorCard({ user, instructor, pupilCount, subscription, onClick }) {
+export default function InstructorCard({ user, instructor, pupilCount, subscription, subscriptionsUnavailable = false, onClick }) {
   const name = instructor?.name || user.full_name || user.email;
-  const subStatus = subscription?.status || 'none';
-  const billingPeriod = subscription?.billingPeriod;
-  const trialEndAt = subscription?.trialEndAt;
+  const display = getSubscriptionDisplay(subscription, { unavailable: subscriptionsUnavailable });
 
-  // When trialing, compute period end from trial end + billing period
-  let currentPeriodEndAt = subscription?.currentPeriodEndAt;
-  if (subStatus === 'trialing' && trialEndAt) {
-    const periodEnd = new Date(trialEndAt);
-    if (billingPeriod === 'yearly') {
-      periodEnd.setFullYear(periodEnd.getFullYear() + 1);
-    } else {
-      periodEnd.setMonth(periodEnd.getMonth() + 1);
-    }
-    currentPeriodEndAt = periodEnd.toISOString();
-  }
+  const trialEnds = formatSubscriptionDate(display.trialEndsAt);
+  const renews = formatSubscriptionDate(display.renewsAt);
+  const accessEnds = formatSubscriptionDate(display.accessEndsAt);
+  // Stripe Connect payout status, deliberately shown as the provider only: it
+  // says nothing about whether the subscription is active.
+  const stripeConnected = !!instructor?.stripeAccountStatus && instructor.stripeAccountStatus !== 'not_connected';
 
   return (
     <Card
@@ -64,30 +57,32 @@ export default function InstructorCard({ user, instructor, pupilCount, subscript
         </div>
 
         <div className="mt-4 flex flex-wrap gap-2 items-center">
-          <SubscriptionBadge status={subStatus} />
-          {billingPeriod && subStatus !== 'none' && (
-            <Badge variant="outline" className="text-xs capitalize">{billingPeriod}</Badge>
+          <SubscriptionBadge display={display} />
+          {display.billingPeriodLabel && (
+            <Badge variant="outline" className="text-xs">{display.billingPeriodLabel}</Badge>
           )}
           <Badge variant="outline" className="text-xs flex items-center gap-1">
             <Users className="w-3 h-3" />
             {pupilCount} pupil{pupilCount !== 1 ? 's' : ''}
           </Badge>
-          {instructor?.stripeAccountStatus && instructor.stripeAccountStatus !== 'not_connected' && (
-            <Badge className={`text-xs flex items-center gap-1 ${instructor.stripeAccountStatus === 'active' ? 'bg-blue-100 text-blue-700' : 'bg-slate-100 text-slate-500'}`}>
+          {stripeConnected && (
+            <Badge className="text-xs flex items-center gap-1 bg-slate-100 text-slate-600">
               <CreditCard className="w-3 h-3" />
-              Stripe {instructor.stripeAccountStatus}
+              Stripe
             </Badge>
           )}
         </div>
 
-        {subStatus === 'trialing' && trialEndAt && (
-          <p className="text-xs text-slate-400 mt-2">Trial ends {moment(trialEndAt).format('D MMM YYYY')}</p>
+        {trialEnds && (
+          <p className="text-xs text-slate-400 mt-2">Trial ends {trialEnds}</p>
         )}
-        {(subStatus === 'active' || subStatus === 'past_due') && currentPeriodEndAt && (
-          <p className="text-xs text-slate-400 mt-2">Renews {moment(currentPeriodEndAt).format('D MMM YYYY')}</p>
+        {renews && (
+          <p className="text-xs text-slate-400 mt-2">Renews {renews}</p>
         )}
-        {subStatus === 'cancelled' && currentPeriodEndAt && (
-          <p className="text-xs text-slate-400 mt-2">Access until {moment(currentPeriodEndAt).format('D MMM YYYY')}</p>
+        {accessEnds && (
+          <p className="text-xs text-slate-400 mt-2">
+            {display.accessEnded ? `Access ended ${accessEnds}` : `Access ends ${accessEnds}`}
+          </p>
         )}
       </CardContent>
     </Card>

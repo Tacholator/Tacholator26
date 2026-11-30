@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/badge';
 import { Car, BookOpen, Users, ArrowLeft, Loader2, ChevronRight, Mail, Phone, MapPin, Calendar, User, AlertTriangle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import InstructorCard from '@/components/admin/InstructorCard';
+import { getSubscriptionDisplay, formatSubscriptionDate } from '@/lib/subscriptionDisplay';
 
 // View states: 'overview' | 'instructors' | 'learners' | 'detail'
 
@@ -200,6 +201,7 @@ export default function AdminUserManagement() {
                       instructor={instructor}
                       pupilCount={pupilCount}
                       subscription={subscription}
+                      subscriptionsUnavailable={!!subscriptionError}
                       onClick={() => openDetail(u, 'instructor')}
                     />
                   );
@@ -258,20 +260,17 @@ export default function AdminUserManagement() {
           const pupilCount = isInstructorType ? allPupils.filter(p => p.instructorId === selectedUser.id).length : null;
           const subscription = isInstructorType ? allSubscriptions.find(s => s.userId === selectedUser.id) : null;
 
-          // When trialing, period start = trial end, period end = trial end + billing period
-          let displayPeriodStart = subscription?.currentPeriodStartAt;
-          let displayPeriodEnd = subscription?.currentPeriodEndAt;
-          if (subscription?.status === 'trialing' && subscription?.trialEndAt) {
-            const trialEnd = new Date(subscription.trialEndAt);
-            displayPeriodStart = trialEnd.toISOString();
-            const periodEnd = new Date(trialEnd);
-            if (subscription.billingPeriod === 'yearly') {
-              periodEnd.setFullYear(periodEnd.getFullYear() + 1);
-            } else {
-              periodEnd.setMonth(periodEnd.getMonth() + 1);
-            }
-            displayPeriodEnd = periodEnd.toISOString();
-          }
+          // Shared interpretation of the subscription summary, identical to the
+          // logic behind the instructor card.
+          const subscriptionDisplay = isInstructorType
+            ? getSubscriptionDisplay(subscription, { unavailable: !!subscriptionError })
+            : null;
+          const periodEndValue = formatSubscriptionDate(subscriptionDisplay?.periodEndAt);
+          const periodEndLabel = subscriptionDisplay?.renewsAt
+            ? 'Renews On'
+            : subscriptionDisplay?.accessEndsAt
+              ? (subscriptionDisplay.accessEnded ? 'Access Ended' : 'Access Ends')
+              : 'Period End';
 
           return (
             <div className="space-y-4">
@@ -320,47 +319,35 @@ export default function AdminUserManagement() {
               {isInstructorType && (
                 <div className="bg-white rounded-xl shadow-sm border border-slate-100 p-6">
                   <h3 className="text-lg font-semibold text-[#071739] mb-4">Subscription</h3>
-                  {!subscription || subscription.status === 'none' ? (
-                    <p className="text-sm text-slate-400">No active subscription</p>
-                  ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <DetailRow label="Status" value={subscription.status} badge
-                        badgeClass={
-                          subscription.status === 'active' ? 'bg-emerald-100 text-emerald-700' :
-                          subscription.status === 'trialing' ? 'bg-[#F7B602]/20 text-[#071739]' :
-                          subscription.status === 'past_due' || subscription.status === 'grace' ? 'bg-orange-100 text-orange-700' :
-                          subscription.status === 'cancelled' ? 'bg-slate-100 text-slate-600' :
-                          'bg-red-100 text-red-700'
-                        }
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <DetailRow label="Status" value={subscriptionDisplay.label} badge badgeClass={subscriptionDisplay.badgeClass} />
+                    {subscriptionDisplay.billingPeriodLabel && (
+                      <DetailRow label="Billing Period" value={subscriptionDisplay.billingPeriodLabel} />
+                    )}
+                    {formatSubscriptionDate(subscription?.trialStartAt) && (
+                      <DetailRow label="Trial Started" value={formatSubscriptionDate(subscription.trialStartAt)} />
+                    )}
+                    {formatSubscriptionDate(subscriptionDisplay.trialEndsAt) && (
+                      <DetailRow label="Trial Ends" value={formatSubscriptionDate(subscriptionDisplay.trialEndsAt)} />
+                    )}
+                    {formatSubscriptionDate(subscriptionDisplay.periodStartAt) && (
+                      <DetailRow label="Period Start" value={formatSubscriptionDate(subscriptionDisplay.periodStartAt)} />
+                    )}
+                    {periodEndValue && (
+                      <DetailRow label={periodEndLabel} value={periodEndValue} />
+                    )}
+                    {formatSubscriptionDate(subscription?.lastPaymentAt) && (
+                      <DetailRow label="Last Payment" value={formatSubscriptionDate(subscription.lastPaymentAt)} />
+                    )}
+                    {subscription?.lastPaymentStatus && (
+                      <DetailRow label="Payment Status" value={subscription.lastPaymentStatus} badge
+                        badgeClass={subscription.lastPaymentStatus === 'succeeded' ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}
                       />
-                      {subscription.billingPeriod && (
-                        <DetailRow label="Billing Period" value={subscription.billingPeriod.charAt(0).toUpperCase() + subscription.billingPeriod.slice(1)} />
-                      )}
-                      {subscription.trialStartAt && (
-                        <DetailRow label="Trial Started" value={new Date(subscription.trialStartAt).toLocaleDateString('en-GB')} />
-                      )}
-                      {subscription.trialEndAt && (
-                        <DetailRow label="Trial Ends" value={new Date(subscription.trialEndAt).toLocaleDateString('en-GB')} />
-                      )}
-                      {displayPeriodStart && (
-                        <DetailRow label="Period Start" value={new Date(displayPeriodStart).toLocaleDateString('en-GB')} />
-                      )}
-                      {displayPeriodEnd && (
-                        <DetailRow label="Period End" value={new Date(displayPeriodEnd).toLocaleDateString('en-GB')} />
-                      )}
-                      {subscription.lastPaymentAt && (
-                        <DetailRow label="Last Payment" value={new Date(subscription.lastPaymentAt).toLocaleDateString('en-GB')} />
-                      )}
-                      {subscription.lastPaymentStatus && (
-                        <DetailRow label="Payment Status" value={subscription.lastPaymentStatus} badge
-                          badgeClass={subscription.lastPaymentStatus === 'succeeded' ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}
-                        />
-                      )}
-                      {subscription.cancelAtPeriodEnd && (
-                        <DetailRow label="Cancels At Period End" value="Yes" badge badgeClass="bg-orange-100 text-orange-700" />
-                      )}
-                    </div>
-                  )}
+                    )}
+                    {subscriptionDisplay.cancelAtPeriodEnd && (
+                      <DetailRow label="Cancels At Period End" value="Yes" badge badgeClass="bg-orange-100 text-orange-700" />
+                    )}
+                  </div>
                 </div>
               )}
 
