@@ -6,7 +6,7 @@ import { base44 } from '@/api/base44Client';
 import { getUserDisplayName } from '@/lib/userName';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { Car, BookOpen, Users, ArrowLeft, Loader2, ChevronRight, Mail, Phone, MapPin, Calendar, User } from 'lucide-react';
+import { Car, BookOpen, Users, ArrowLeft, Loader2, ChevronRight, Mail, Phone, MapPin, Calendar, User, AlertTriangle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import InstructorCard from '@/components/admin/InstructorCard';
 
@@ -32,10 +32,28 @@ export default function AdminUserManagement() {
     queryFn: () => base44.entities.Instructor.list(),
   });
 
-  const { data: allSubscriptions = [], isLoading: subscriptionsLoading } = useQuery({
-    queryKey: ['allSubscriptions'],
-    queryFn: () => base44.entities.UserSubscription.list(),
+  // Subscription summaries come from the admin-only backend function, which
+  // validates the caller and returns an allowlisted set of fields (no Stripe
+  // identifiers). There is deliberately no fallback to direct entity reads.
+  const {
+    data: subscriptionSummaries,
+    isLoading: subscriptionsLoading,
+    error: subscriptionsError
+  } = useQuery({
+    queryKey: ['adminSubscriptionSummaries'],
+    queryFn: async () => {
+      const response = await base44.functions.invoke('getAdminSubscriptionSummaries', {});
+      const payload = response?.data;
+      if (!payload || payload.success !== true || !Array.isArray(payload.subscriptions)) {
+        throw new Error('Unexpected subscription response');
+      }
+      return payload.subscriptions;
+    },
+    retry: false
   });
+
+  const allSubscriptions = subscriptionSummaries || [];
+  const subscriptionError = subscriptionsError ? subscriptionErrorMessage(subscriptionsError) : null;
 
   const isLoading = usersLoading || pupilsLoading || instructorsLoading || subscriptionsLoading;
 
@@ -96,6 +114,16 @@ export default function AdminUserManagement() {
             </p>
           </div>
         </div>
+
+        {subscriptionError && (
+          <div className="mb-6 flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-sm font-semibold text-amber-900">Subscription data unavailable</p>
+              <p className="text-xs text-amber-800 mt-0.5">{subscriptionError}</p>
+            </div>
+          </div>
+        )}
 
         {/* OVERVIEW */}
         {view === 'overview' && (
@@ -331,9 +359,6 @@ export default function AdminUserManagement() {
                       {subscription.cancelAtPeriodEnd && (
                         <DetailRow label="Cancels At Period End" value="Yes" badge badgeClass="bg-orange-100 text-orange-700" />
                       )}
-                      {subscription.stripeSubscriptionId && (
-                        <DetailRow label="Stripe Sub ID" value={subscription.stripeSubscriptionId} />
-                      )}
                     </div>
                   )}
                 </div>
@@ -372,6 +397,13 @@ export default function AdminUserManagement() {
       </div>
     </div>
   );
+}
+
+function subscriptionErrorMessage(error) {
+  const status = error?.response?.status ?? error?.status;
+  if (status === 401) return 'Your session has expired. Sign in again to view subscription data.';
+  if (status === 403) return 'You do not have permission to view subscription data.';
+  return 'Subscription data could not be loaded. User details below are unaffected.';
 }
 
 function DetailRow({ icon: Icon, label, value, badge, badgeClass }) {
