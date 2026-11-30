@@ -1208,8 +1208,6 @@ export default function PupilProfile() {
                       <TableHead>Date</TableHead>
                       <TableHead>Time</TableHead>
                       <TableHead>Duration</TableHead>
-                      <TableHead>Location</TableHead>
-                      <TableHead>Status</TableHead>
                       <TableHead className="text-right">Actions</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -1217,13 +1215,6 @@ export default function PupilProfile() {
                     {confirmedBookings.map(booking => {
                       const startMoment = moment(booking.startAtUtc).local();
                       const endMoment = moment(booking.endAtUtc).local();
-                      
-                      // Parse location from notes
-                      const parseLocation = () => {
-                        const notes = booking.notesFromPupil || '';
-                        const pickupMatch = notes.match(/Pickup:\s*([^|]+)/);
-                        return pickupMatch ? pickupMatch[1].trim() : 'Not specified';
-                      };
                       
                       return (
                         <TableRow 
@@ -1248,14 +1239,6 @@ export default function PupilProfile() {
                               {booking.durationHours} hour{booking.durationHours !== 1 ? 's' : ''}
                             </div>
                           </TableCell>
-                          <TableCell className="text-slate-500">
-                            {parseLocation()}
-                          </TableCell>
-                          <TableCell>
-                            <Badge className="bg-emerald-100 text-emerald-700">
-                              Confirmed
-                            </Badge>
-                          </TableCell>
                           <TableCell className="text-right">
                             <Button
                               variant="ghost"
@@ -1276,7 +1259,7 @@ export default function PupilProfile() {
                     })}
                     {confirmedBookings.length === 0 && (
                       <TableRow>
-                        <TableCell colSpan={6} className="text-center py-12 text-slate-400">
+                        <TableCell colSpan={4} className="text-center py-12 text-slate-400">
                           No confirmed lessons yet
                         </TableCell>
                       </TableRow>
