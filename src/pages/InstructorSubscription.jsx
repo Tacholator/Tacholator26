@@ -14,25 +14,9 @@ import {
 } from '@/components/ui/alert-dialog';
 import { CheckCircle, Zap, Shield, Calendar, CreditCard, Loader2, Star, Clock, AlertTriangle } from 'lucide-react';
 
-const PLANS = [
-  {
-    id: 'monthly',
-    name: 'Monthly',
-    price: '£9.99',
-    period: '/month',
-    annualEquivalent: '£119.88/year',
-    priceNote: 'Billed monthly',
-    badge: null,
-  },
-  {
-    id: 'yearly',
-    name: 'Annual',
-    price: '£99.99',
-    period: '/year',
-    annualEquivalent: 'Save £19.89 vs monthly',
-    priceNote: 'Billed annually',
-    badge: 'Best Value',
-  },
+const PLAN_META = [
+  { id: 'monthly', name: 'Monthly', period: '/month', priceNote: 'Billed monthly', badge: null },
+  { id: 'yearly', name: 'Annual', period: '/year', priceNote: 'Billed annually', badge: 'Best Value' },
 ];
 
 const FEATURES = [
@@ -87,6 +71,40 @@ export default function InstructorSubscription() {
     refetchInterval: confirming ? 3000 : false,
   });
 
+  // Amounts actually configured on the Stripe prices, so the offer shown before
+  // payment matches what will be charged.
+  const { data: pricing } = useQuery({
+    queryKey: ['instructorPlanPricing'],
+    queryFn: async () => (await base44.functions.invoke('getInstructorPlanPricing', {})).data,
+    enabled: !!user?.id,
+    staleTime: 10 * 60 * 1000,
+    retry: false,
+  });
+
+  const monthlyLabel = pricing?.monthly?.label || '£9.99';
+  const yearlyLabel = pricing?.yearly?.label || '£99.99';
+  const priceCurrency = (pricing?.monthly?.currency || 'gbp').toUpperCase();
+  const monthlyAmount = pricing?.monthly?.amount ?? 999;
+  const yearlyAmount = pricing?.yearly?.amount ?? 9999;
+  const money = (pence) => {
+    try {
+      return new Intl.NumberFormat('en-GB', { style: 'currency', currency: priceCurrency }).format(pence / 100);
+    } catch {
+      return `£${(pence / 100).toFixed(2)}`;
+    }
+  };
+  const yearlySaving = Math.max(0, monthlyAmount * 12 - yearlyAmount);
+
+  const plans = PLAN_META.map((plan) => ({
+    ...plan,
+    price: plan.id === 'monthly' ? monthlyLabel : yearlyLabel,
+    annualEquivalent: plan.id === 'monthly'
+      ? `${money(monthlyAmount * 12)}/year`
+      : yearlySaving > 0
+        ? `Save ${money(yearlySaving)} vs monthly`
+        : 'Billed annually',
+  }));
+
   useEffect(() => {
     if (confirming && ['trialing', 'active'].includes(subscription?.status)) {
       setConfirming(false);
@@ -129,7 +147,7 @@ export default function InstructorSubscription() {
       const res = await base44.functions.invoke('upgradeInstructorSubscription', {});
       if (res.data?.success) {
         await refetchSub();
-        setSuccessMessage('You have been upgraded to the Annual plan (£99.99/year).');
+        setSuccessMessage(`You have been upgraded to the Annual plan (${yearlyLabel}/year).`);
       } else {
         setErrorMessage(res.data?.error || 'The upgrade could not be completed.');
       }
@@ -183,6 +201,7 @@ export default function InstructorSubscription() {
   const isMonthly = subscription?.billingPeriod === 'monthly';
   const canUpgrade = (isActive || isTrialing) && isMonthly;
   const isCancelled = subscription?.status === 'cancelled';
+  const hadSubscription = !!subscription && (subscription.status !== 'none' || !!subscription.stripeSubscriptionId);
   const isPastDue = subscription?.status === 'past_due';
   const hasValidSub = isTrialing || isActive;
   const trialDaysLeft = daysUntil(subscription?.trialEndAt);
@@ -263,7 +282,7 @@ export default function InstructorSubscription() {
                       )}
                     </div>
                     <p className="text-slate-600 text-sm">
-                      {subscription?.billingPeriod === 'yearly' ? 'Annual Plan — £99.99/year' : 'Monthly Plan — £9.99/month'}
+                      {subscription?.billingPeriod === 'yearly' ? `Annual Plan — ${yearlyLabel}/year` : `Monthly Plan — ${monthlyLabel}/month`}
                     </p>
                     {isTrialing && (
                       <p className="text-[#F7B602] font-semibold text-sm mt-1">
@@ -308,10 +327,12 @@ export default function InstructorSubscription() {
         {/* Trial banner — only when no active sub */}
         {!hasValidSub && !confirming && (
           <div className="text-center mb-6">
-            <div className="inline-flex items-center gap-2 bg-[#F7B602]/10 border border-[#F7B602]/30 rounded-full px-4 py-2 text-[#071739] font-semibold text-sm mb-4">
-              <Zap className="w-4 h-4 text-[#F7B602]" />
-              3-Day Free Trial on all plans — no charge until trial ends
-            </div>
+            {!hadSubscription && (
+              <div className="inline-flex items-center gap-2 bg-[#F7B602]/10 border border-[#F7B602]/30 rounded-full px-4 py-2 text-[#071739] font-semibold text-sm mb-4">
+                <Zap className="w-4 h-4 text-[#F7B602]" />
+                3-Day Free Trial on all plans — no charge until trial ends
+              </div>
+            )}
             {isCancelled && (
               <p className="text-slate-500 text-sm">Your subscription has ended. Choose a plan to reactivate.</p>
             )}
@@ -334,7 +355,7 @@ export default function InstructorSubscription() {
         {/* Plan cards */}
         {!confirming && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
-          {PLANS.map((plan) => {
+          {plans.map((plan) => {
             const isCurrentPlan = hasValidSub && subscription?.billingPeriod === plan.id;
             const isYearlyUpgrade = plan.id === 'yearly' && canUpgrade;
             const isDowngradeBlocked = hasValidSub && plan.id === 'monthly' && subscription?.billingPeriod === 'yearly';
@@ -401,7 +422,7 @@ export default function InstructorSubscription() {
                     >
                       {subscribing === plan.id
                         ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Redirecting to Stripe...</>
-                        : 'Start 3-Day Free Trial'
+                        : hadSubscription ? 'Continue to Checkout' : 'Start 3-Day Free Trial'
                       }
                     </Button>
                   ) : null}
@@ -466,7 +487,7 @@ export default function InstructorSubscription() {
           <AlertDialogHeader>
             <AlertDialogTitle>Upgrade to Annual Plan?</AlertDialogTitle>
             <AlertDialogDescription>
-              You'll switch from £9.99/month to £99.99/year — saving £19.89. The change takes effect immediately and any unused days on your current cycle will be prorated.
+              You'll switch from {monthlyLabel}/month to {yearlyLabel}/year{yearlySaving > 0 ? ` — saving ${money(yearlySaving)}` : ''}. The change takes effect immediately and any unused days on your current cycle will be prorated.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -1,57 +1,95 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.23';
 import Stripe from 'npm:stripe@17.5.0';
+import {
+  isBlockingLocalStatus,
+  isUpgradeEligible,
+  subscriptionBelongsToUser,
+  billingPeriodForSubscription,
+  buildUpgradeIdempotencyKey,
+  classifyStripeError
+} from '../../shared/instructorSubscription.ts';
+import { buildSubscriptionState } from '../../shared/subscriptionSync.ts';
 
-const stripe = new Stripe(Deno.env.get('STRIPE_SECRET_KEY'), {
-  apiVersion: '2024-11-20.acacia'
-});
+const STRIPE_API_VERSION = '2024-11-20.acacia';
 
-const YEARLY_PRICE_ID = 'price_1TJfuF2aulA4vtEcBLRSlsWC';
-
-Deno.serve(async (req) => {
+export default async function (req) {
   try {
     const base44 = createClientFromRequest(req);
-    const user = await base44.auth.me();
-
-    if (!user || user.role !== 'admin') {
-      return Response.json({ error: 'Unauthorized' }, { status: 401 });
+    const user = await base44.auth.me().catch((e) => (e.status === 401 ? null : Promise.reject(e)));
+    if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+    if (user.role !== 'admin') {
+      return Response.json({ error: 'Only instructors can manage an Instructor Pro subscription.' }, { status: 403 });
     }
 
-    const subs = await base44.asServiceRole.entities.UserSubscription.filter({ userId: user.id });
-    const subRecord = subs[0];
+    const records = await base44.asServiceRole.entities.UserSubscription.filter({ userId: user.id });
+    const tracked = records.filter((r) => r.stripeSubscriptionId);
+    const record = tracked.find((r) => isBlockingLocalStatus(r.status)) || tracked[0];
 
-    if (!subRecord?.stripeSubscriptionId) {
-      return Response.json({ error: 'No active subscription found.' }, { status: 400 });
-    }
+    if (!record) return Response.json({ error: 'No active subscription found.' }, { status: 400 });
 
-    if (subRecord.billingPeriod === 'yearly') {
-      return Response.json({ error: 'Already on the annual plan.' }, { status: 400 });
-    }
-
-    // Retrieve the current Stripe subscription to get the subscription item ID
-    const stripeSub = await stripe.subscriptions.retrieve(subRecord.stripeSubscriptionId);
-    const itemId = stripeSub.items.data[0]?.id;
-
-    if (!itemId) {
-      return Response.json({ error: 'Could not find subscription item.' }, { status: 400 });
-    }
-
-    // Upgrade: switch price to yearly and start the new yearly cycle now, prorating the change.
-    // Do not pass trial_end here — an already-running trial must stay as it is, and a past
-    // timestamp is rejected by Stripe (that was breaking every upgrade attempt).
-    await stripe.subscriptions.update(subRecord.stripeSubscriptionId, {
-      items: [{ id: itemId, price: YEARLY_PRICE_ID }],
-      proration_behavior: 'create_prorations',
-      billing_cycle_anchor: 'now'
+    const stripe = new Stripe(Deno.env.get('STRIPE_SECRET_KEY'), { apiVersion: STRIPE_API_VERSION });
+    const subscription = await stripe.subscriptions.retrieve(record.stripeSubscriptionId).catch((error) => {
+      if (error?.code === 'resource_missing') return null;
+      throw error;
     });
 
-    // Update the local record
-    await base44.asServiceRole.entities.UserSubscription.update(subRecord.id, {
-      billingPeriod: 'yearly'
-    });
+    if (!subscription) {
+      return Response.json({ error: 'No active subscription found.' }, { status: 404 });
+    }
 
-    return Response.json({ success: true });
+    if (!subscriptionBelongsToUser({ subscription, userId: user.id, customerId: record.stripeCustomerId })) {
+      return Response.json({ error: 'This subscription does not belong to your account.' }, { status: 403 });
+    }
+
+    const eligibility = isUpgradeEligible(subscription);
+    if (!eligibility.ok) {
+      return Response.json({ error: eligibility.message, code: eligibility.reason }, { status: 400 });
+    }
+
+    // Unchanged billing policy: switch price, prorate the change, start the new cycle now.
+    let updated;
+    try {
+      updated = await stripe.subscriptions.update(subscription.id, {
+        items: [{ id: eligibility.itemId, price: eligibility.targetPriceId }],
+        proration_behavior: 'create_prorations',
+        billing_cycle_anchor: 'now'
+      }, {
+        idempotencyKey: buildUpgradeIdempotencyKey(
+          subscription.id,
+          eligibility.targetPriceId,
+          subscription.items?.data?.[0]?.current_period_start
+        )
+      });
+    } catch (error) {
+      const failure = classifyStripeError(error);
+      console.error('upgradeInstructorSubscription: provider update failed', error?.message);
+      return Response.json({
+        error: failure.status === 402
+          ? 'Your card was declined, so the upgrade did not complete. Please update your payment method and try again.'
+          : 'The upgrade could not be completed. Please try again.',
+        code: 'upgrade_failed'
+      }, { status: failure.status });
+    }
+
+    // Local state comes from the verified provider response only.
+    const state = buildSubscriptionState(updated);
+    const data = {
+      cancelAtPeriodEnd: state.cancelAtPeriodEnd,
+      currentPeriodStartAt: state.periodStart || record.currentPeriodStartAt || null,
+      currentPeriodEndAt: state.periodEnd || record.currentPeriodEndAt || null
+    };
+
+    const period = billingPeriodForSubscription(updated);
+    if (period) data.billingPeriod = period;
+    if (state.status) data.status = state.status;
+    if (state.trialEnd) data.trialEndAt = state.trialEnd;
+
+    await base44.asServiceRole.entities.UserSubscription.update(record.id, data);
+
+    return Response.json({ success: true, billingPeriod: period || null });
   } catch (error) {
-    console.error('upgradeInstructorSubscription error:', error);
-    return Response.json({ error: error.message }, { status: 500 });
+    const failure = classifyStripeError(error);
+    console.error('upgradeInstructorSubscription error:', error?.message);
+    return Response.json({ error: failure.message }, { status: failure.status });
   }
-});
+}
