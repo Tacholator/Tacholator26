@@ -32,7 +32,7 @@ export default function QuickLinkCards({ items = [] }) {
             <div className="w-12 h-12 rounded-xl bg-white/80 flex items-center justify-center shrink-0 shadow-sm">
               <Icon className={`w-6 h-6 ${theme.icon}`} strokeWidth={2} />
             </div>
-            <span className="text-[11px] sm:text-xs font-semibold text-slate-800 leading-tight px-1">
+            <span className="text-sm font-semibold text-slate-800 leading-tight px-1">
               {item.name}
             </span>
           </Link>
