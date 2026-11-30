@@ -86,13 +86,21 @@ export default function NotificationsList({ userId, isInstructor }) {
 
   const markAllAsReadMutation = useMutation({
     mutationFn: async () => {
-      const unread = notifications.filter(n => !n.readAt);
-      await Promise.all(
-        unread.map(n => base44.entities.Notification.update(n.id, { readAt: new Date().toISOString() }))
-      );
+      const ids = notifications.filter(n => !n.readAt).map(n => n.id);
+      if (ids.length === 0) return;
+      const readAt = new Date().toISOString();
+      // One batched update per 500 records. A burst of single updates (one per
+      // notification) hits the per-user update limit and aborts the whole action.
+      for (let i = 0; i < ids.length; i += 500) {
+        await base44.entities.Notification.updateMany(
+          { id: { $in: ids.slice(i, i + 500) } },
+          { $set: { readAt } }
+        );
+      }
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['notifications', userId] });
+      queryClient.invalidateQueries({ queryKey: ['unreadNotificationsCount'] });
     }
   });
 
