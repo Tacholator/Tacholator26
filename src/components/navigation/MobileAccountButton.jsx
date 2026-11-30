@@ -14,7 +14,7 @@ export default function MobileAccountButton({ user }) {
     <Link
       to={createPageUrl('Account')}
       aria-label="Account"
-      className="lg:hidden fixed right-4 z-50 rounded-full ring-2 ring-white shadow-lg active:scale-95 transition-transform"
+      className="lg:hidden fixed right-4 z-30 rounded-full ring-2 ring-white shadow-lg active:scale-95 transition-transform"
       style={{ top: 'calc(env(safe-area-inset-top) + 0.75rem)' }}
     >
       <Avatar className="h-11 w-11">

@@ -46,6 +46,7 @@ const FreeBadge = ({ isActive }) => (
 import { buildNavigation } from '@/components/navigation/roleBasedNav';
 import MobileBottomNav from '@/components/navigation/MobileBottomNav';
 import MobileAccountButton from '@/components/navigation/MobileAccountButton';
+import MobileMenuButton from '@/components/navigation/MobileMenuButton';
 import AccountProfilePanel from '@/components/account/AccountProfilePanel';
 import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/sheet';
 import AppDownloadBanner from '@/components/AppDownloadBanner';
@@ -508,6 +509,9 @@ export default function Layout({ children, currentPageName }) {
         {children}
       </main>
 
+      {/* Mobile Menu Button (top left) */}
+      <MobileMenuButton onClick={() => setMobileMenuOpen(true)} />
+
       {/* Mobile Account Button (top right) */}
       <MobileAccountButton user={user} />
 
@@ -516,7 +520,6 @@ export default function Layout({ children, currentPageName }) {
         userId={user?.id} 
         currentPageName={currentPageName}
         isInstructor={isInstructor}
-        onOpenMenu={() => setMobileMenuOpen(true)}
       />
 
       {/* Delete Account Dialog */}
