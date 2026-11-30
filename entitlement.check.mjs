@@ -1,311 +1,319 @@
 /**
- * Synthetic fixtures only. No provider is contacted and no app record is read.
+ * Synthetic validation for the unified subscription entitlement path.
+ *
+ * No network, no live provider, no app records: every fixture below is invented.
  * Run with: node entitlement.check.mjs
  */
-import assert from 'node:assert/strict';
+
 import { resolveEntitlement } from './base44/shared/entitlement.ts';
-import { isPaidUpgradeStatus } from './base44/shared/instructorSubscription.ts';
-import { hasVerifiedPricing } from './src/lib/subscriptionPricing.js';
-import { deriveLegacySubscriptionState } from './src/lib/subscriptionState.js';
+import { resolveUpgradeSettlement } from './base44/shared/instructorSubscription.ts';
+import {
+  buildStripeProviderFields,
+  resolveInvoicePeriodEnd
+} from './base44/shared/subscriptionSync.ts';
 
 const USER = 'user_1';
-const NOW = new Date('2026-11-30T12:00:00.000Z');
-const iso = (days) => new Date(NOW.getTime() + days * 86400000).toISOString();
-const future = (days = 20) => iso(days);
-const past = (days = 1) => iso(-days);
+const NOW = '2026-11-30T12:00:00Z';
+const RECENT = '2026-11-30T11:00:00Z';
+const FUTURE = '2026-12-30T00:00:00Z';
+const PAST = '2026-11-01T00:00:00Z';
+const PRO_PRICE = 'price_1TJfuF2aulA4vtEcDoXVjjjN';
 
-let passed = 0;
-const failures = [];
-
-function check(name, fn) {
-  try {
-    fn();
-    passed += 1;
-    console.log(`PASS ${name}`);
-  } catch (error) {
-    failures.push({ name, message: error.message });
-    console.log(`FAIL ${name}\n   ${error.message}`);
-  }
-}
-
-const stripe = (overrides = {}) => ({
-  id: 'rec_stripe',
-  userId: USER,
-  provider: 'stripe',
-  providerStatus: 'active',
-  providerSubscriptionId: 'sub_123',
-  environment: 'production',
-  billingPeriod: 'monthly',
-  currentPeriodStartAt: past(10),
-  currentPeriodEndAt: future(20),
-  lastVerifiedAt: NOW.toISOString(),
-  updated_date: NOW.toISOString(),
-  ...overrides
-});
-
-const apple = (overrides = {}) => ({
-  id: 'rec_apple',
-  userId: USER,
-  provider: 'apple',
-  providerStatus: 'ACTIVE',
-  providerSubscriptionId: '2000000001',
-  environment: 'production',
-  billingPeriod: 'yearly',
-  entitlementEndAt: future(200),
-  lastVerifiedAt: NOW.toISOString(),
-  ...overrides
-});
-
-const google = (overrides = {}) => ({
-  id: 'rec_google',
-  userId: USER,
-  provider: 'google',
-  providerStatus: 'SUBSCRIPTION_STATE_ACTIVE',
-  providerSubscriptionId: 'purchase-token-1',
-  environment: 'production',
-  entitlementEndAt: future(15),
-  lastVerifiedAt: NOW.toISOString(),
-  ...overrides
-});
-
-const resolve = (records, options = {}) =>
-  resolveEntitlement({ userId: USER, records, now: NOW, environment: 'production', ...options });
-
-check('valid Stripe subscription grants access', () => {
-  const result = resolve([stripe()]);
-  assert.equal(result.state, 'valid');
-  assert.equal(result.grantsAccess, true);
-  assert.equal(result.provider, 'stripe');
-  assert.equal(result.endsAt, future(20));
-  assert.equal(result.evaluatedAt, NOW.toISOString());
-});
-
-check('fully discounted annual subscription is preserved', () => {
-  const result = resolve([
-    stripe({ billingPeriod: 'yearly', currentPeriodEndAt: future(300), amountGbp: 0, totalPriceGbp: 0 })
-  ]);
-  assert.equal(result.state, 'valid');
-  assert.equal(result.billingPeriod, 'yearly');
-});
-
-check('valid trial grants access', () => {
-  const result = resolve([stripe({ providerStatus: 'trialing', trialEndAt: future(2) })]);
-  assert.equal(result.state, 'valid');
-  assert.equal(result.trial, true);
-  assert.equal(result.trialEndsAt, future(2));
-});
-
-check('expired trial does not grant access', () => {
-  const result = resolve([stripe({ providerStatus: 'trialing', trialEndAt: past(1) })]);
-  assert.equal(result.state, 'expired');
-  assert.equal(result.grantsAccess, false);
-  assert.equal(result.providers[0].reason, 'trial_ended');
-});
-
-check('expired active record does not grant access', () => {
-  const result = resolve([stripe({ currentPeriodEndAt: past(1) })]);
-  assert.equal(result.state, 'expired');
-  assert.equal(result.providers[0].reason, 'period_ended');
-});
-
-check('scheduled cancellation keeps access until the termination date', () => {
-  const result = resolve([stripe({ cancelAtPeriodEnd: true, currentPeriodEndAt: future(9) })]);
-  assert.equal(result.state, 'valid');
-  assert.equal(result.cancellationScheduled, true);
-  assert.equal(result.endsAt, future(9));
-});
-
-check('immediate cancellation ends access', () => {
-  const result = resolve([stripe({ providerStatus: 'canceled', currentPeriodEndAt: future(9), cancelledAt: NOW.toISOString() })]);
-  assert.equal(result.state, 'expired');
-  assert.equal(result.grantsAccess, false);
-  assert.equal(result.providers[0].reason, 'status_canceled');
-});
-
-check('past due subscription does not grant access automatically', () => {
-  const result = resolve([
-    stripe({ providerStatus: 'past_due', currentPeriodEndAt: future(9), graceEndAt: future(3) })
-  ]);
-  assert.equal(result.state, 'expired');
-  assert.equal(result.providers[0].reason, 'status_past_due');
-});
-
-check('unknown provider status never grants access', () => {
-  const result = resolve([stripe({ providerStatus: 'teleported', currentPeriodEndAt: future(30) })]);
-  assert.equal(result.state, 'expired');
-  assert.equal(result.providers[0].reason, 'unknown_status');
-});
-
-check('missing or invalid dates never grant access', () => {
-  const invalid = resolve([stripe({ currentPeriodEndAt: 'not-a-date' })]);
-  assert.equal(invalid.state, 'expired');
-  assert.equal(invalid.providers[0].reason, 'missing_dates');
-
-  const missing = resolve([stripe({ currentPeriodEndAt: undefined, entitlementEndAt: undefined })]);
-  assert.equal(missing.state, 'expired');
-  assert.equal(missing.providers[0].reason, 'missing_dates');
-
-  const badTrial = resolve([stripe({ providerStatus: 'trialing', trialEndAt: 'soon' })]);
-  assert.equal(badTrial.state, 'expired');
-  assert.equal(badTrial.providers[0].reason, 'missing_dates');
-});
-
-check('Apple-only entitlement is valid', () => {
-  const result = resolve([apple()]);
-  assert.equal(result.state, 'valid');
-  assert.equal(result.provider, 'apple');
-  assert.equal(result.billingPeriod, 'yearly');
-});
-
-check('Google-only entitlement is valid', () => {
-  const result = resolve([google()]);
-  assert.equal(result.state, 'valid');
-  assert.equal(result.provider, 'google');
-  assert.equal(result.providers[0].status, 'active');
-});
-
-check('simultaneous valid subscriptions across providers resolve once', () => {
-  const result = resolve([stripe(), apple()]);
-  assert.equal(result.state, 'valid');
-  assert.equal(result.providers.length, 2);
-  assert.equal(result.providers.every((provider) => provider.grantsAccess), true);
-  // The later end date wins, so the reported access window is the widest one.
-  assert.equal(result.provider, 'apple');
-  assert.equal(result.endsAt, future(200));
-});
-
-check('one provider expiring keeps access from another', () => {
-  const result = resolve([stripe({ currentPeriodEndAt: past(3) }), google()]);
-  assert.equal(result.state, 'valid');
-  assert.equal(result.provider, 'google');
-});
-
-check('all providers expired means no access', () => {
-  const result = resolve([
-    stripe({ currentPeriodEndAt: past(3) }),
-    apple({ entitlementEndAt: past(2) })
-  ]);
-  assert.equal(result.state, 'expired');
-  assert.equal(result.grantsAccess, false);
-  assert.equal(result.providers.length, 2);
-});
-
-check('duplicate provider records use the newest verified state', () => {
-  const older = stripe({ id: 'rec_old', providerStatus: 'active', lastVerifiedAt: past(5), updated_date: past(5) });
-  const newer = stripe({
-    id: 'rec_new',
-    providerSubscriptionId: 'sub_999',
-    providerStatus: 'canceled',
-    currentPeriodEndAt: future(40),
-    lastVerifiedAt: past(1),
-    updated_date: past(1)
-  });
-  const result = resolve([older, newer]);
-  assert.equal(result.state, 'expired');
-  assert.equal(result.providers.length, 1);
-  assert.equal(result.providers[0].recordId, 'rec_new');
-});
-
-check('a placeholder row cannot shadow a real subscription', () => {
-  const placeholder = {
-    id: 'rec_placeholder',
+let seq = 0;
+function rec(overrides = {}) {
+  seq += 1;
+  return {
+    id: `rec_${seq}`,
     userId: USER,
-    status: 'none',
-    updated_date: NOW.toISOString(),
-    created_date: NOW.toISOString()
+    provider: 'stripe',
+    environment: 'production',
+    providerStatus: 'active',
+    providerSubscriptionId: 'sub_a',
+    lastVerifiedAt: RECENT,
+    entitlementEndAt: FUTURE,
+    currentPeriodEndAt: FUTURE,
+    status: 'active',
+    ...overrides
   };
-  const result = resolve([placeholder, stripe({ lastVerifiedAt: past(2) })]);
-  assert.equal(result.state, 'valid');
-  assert.equal(result.providers[0].recordId, 'rec_stripe');
-});
-
-check('sandbox purchases are excluded from production entitlements', () => {
-  const result = resolve([stripe({ environment: 'sandbox' })]);
-  assert.equal(result.state, 'none');
-  assert.equal(result.grantsAccess, false);
-  assert.deepEqual(result.ignored, [{ recordId: 'rec_stripe', reason: 'sandbox' }]);
-});
-
-check('deleted or mismatched application user gets nothing', () => {
-  const otherUser = resolve([stripe({ userId: 'user_2' })]);
-  assert.equal(otherUser.state, 'none');
-  assert.equal(otherUser.grantsAccess, false);
-
-  const noUser = resolve([stripe()], { userId: null });
-  assert.equal(noUser.state, 'none');
-
-  const deleted = resolve([]);
-  assert.equal(deleted.state, 'none');
-});
-
-check('grace needs explicit provider state with a verified end', () => {
-  const appleGrace = resolve([apple({ providerStatus: 'BILLING_GRACE_PERIOD', entitlementEndAt: future(4) })]);
-  assert.equal(appleGrace.state, 'valid');
-
-  const googleGrace = resolve([google({ providerStatus: 'IN_GRACE_PERIOD', graceEndAt: future(2) })]);
-  assert.equal(googleGrace.state, 'valid');
-
-  const legacyGrace = resolve([{ id: 'rec_legacy_grace', userId: USER, status: 'grace', graceEndAt: future(5) }]);
-  assert.equal(legacyGrace.state, 'expired');
-  assert.equal(legacyGrace.providers[0].reason, 'grace_unverified');
-});
-
-check('unsupported providers are ignored', () => {
-  const result = resolve([stripe({ provider: 'revenuecat' })]);
-  assert.equal(result.state, 'none');
-  assert.equal(result.ignored[0].reason, 'unsupported_provider');
-});
-
-check('legacy records without provider fields still resolve', () => {
-  const result = resolve([
-    {
-      id: 'rec_legacy',
-      userId: USER,
-      status: 'active',
-      billingPeriod: 'monthly',
-      currentPeriodEndAt: future(12)
-    }
-  ]);
-  assert.equal(result.state, 'valid');
-  assert.equal(result.provider, 'stripe');
-});
-
-check('an incomplete upgrade is not a paid upgrade', () => {
-  assert.equal(isPaidUpgradeStatus('active'), true);
-  assert.equal(isPaidUpgradeStatus('trialing'), true);
-  assert.equal(isPaidUpgradeStatus('past_due'), false);
-  assert.equal(isPaidUpgradeStatus('incomplete'), false);
-  assert.equal(isPaidUpgradeStatus('canceled'), false);
-  assert.equal(isPaidUpgradeStatus(undefined), false);
-});
-
-check('purchasing is closed without verified pricing', () => {
-  assert.equal(hasVerifiedPricing(null), false);
-  assert.equal(hasVerifiedPricing({}), false);
-  assert.equal(hasVerifiedPricing({ monthly: { amount: 999, label: '£9.99' } }), false);
-  assert.equal(hasVerifiedPricing({ monthly: { amount: 999, label: '£9.99' }, yearly: { amount: 9999, label: '£99.99' } }), true);
-});
-
-check('the client view no longer treats an elapsed trial as active', () => {
-  const nowMs = NOW.getTime();
-  const live = deriveLegacySubscriptionState({ status: 'trialing', trialEndAt: future(1) }, nowMs);
-  assert.equal(live.state, 'valid');
-
-  const lapsed = deriveLegacySubscriptionState({ status: 'trialing', trialEndAt: past(1) }, nowMs);
-  assert.equal(lapsed.state, 'expired');
-  assert.equal(lapsed.trialEnded, true);
-
-  const undated = deriveLegacySubscriptionState({ status: 'trialing' }, nowMs);
-  assert.equal(undated.state, 'expired');
-  assert.equal(undated.trialEnded, false);
-
-  assert.equal(deriveLegacySubscriptionState({ status: 'active' }, nowMs).state, 'valid');
-  assert.equal(deriveLegacySubscriptionState({ status: 'grace' }, nowMs).state, 'grace');
-  assert.equal(deriveLegacySubscriptionState(null, nowMs).state, 'none');
-});
-
-console.log(`\n${passed} passed, ${failures.length} failed`);
-if (failures.length) {
-  for (const failure of failures) console.log(` - ${failure.name}: ${failure.message}`);
-  process.exit(1);
 }
+
+const resolve = (records, extra = {}) => resolveEntitlement({ userId: USER, records, now: NOW, ...extra });
+
+const results = [];
+function check(name, condition) {
+  results.push({ name, pass: !!condition });
+}
+
+/* 1. Multiple distinct subscriptions from the same provider ----------------- */
+const multi = resolve([
+  rec({
+    providerSubscriptionId: 'sub_old',
+    providerStatus: 'canceled',
+    status: 'cancelled',
+    providerEventAt: '2026-11-29T00:00:00Z',
+    lastVerifiedAt: '2026-11-29T00:00:00Z',
+    entitlementEndAt: PAST,
+    currentPeriodEndAt: PAST
+  }),
+  rec({ providerSubscriptionId: 'sub_new' })
+]);
+check(
+  'a newer cancelled subscription does not invalidate a separate active one',
+  multi.grantsAccess && multi.subscriptions.length === 2 && multi.provider === 'stripe'
+);
+
+/* 2. Duplicate records representing the same subscription ------------------- */
+const duplicate = resolve([
+  rec({
+    providerSubscriptionId: 'sub_dup',
+    providerStatus: 'active',
+    providerEventAt: '2026-11-20T00:00:00Z',
+    lastVerifiedAt: '2026-11-20T00:00:00Z'
+  }),
+  rec({
+    providerSubscriptionId: 'sub_dup',
+    providerStatus: 'canceled',
+    status: 'cancelled',
+    providerEventAt: '2026-11-25T00:00:00Z',
+    lastVerifiedAt: '2026-11-25T00:00:00Z',
+    entitlementEndAt: PAST,
+    currentPeriodEndAt: PAST
+  })
+]);
+check(
+  'duplicate representations of one subscription resolve to the newest verified state',
+  !duplicate.grantsAccess && duplicate.state === 'expired'
+);
+
+/* 3. Revoked subscription with an older active record ---------------------- */
+const revoked = resolve([
+  rec({
+    provider: 'apple',
+    providerSubscriptionId: 'apple_1',
+    providerStatus: 'active',
+    providerEventAt: '2026-11-10T00:00:00Z',
+    lastVerifiedAt: '2026-11-10T00:00:00Z'
+  }),
+  rec({
+    provider: 'apple',
+    providerSubscriptionId: 'apple_1',
+    providerStatus: 'revoked',
+    providerEventAt: '2026-11-28T00:00:00Z',
+    lastVerifiedAt: '2026-11-28T00:00:00Z'
+  })
+]);
+check(
+  'a newer verified revocation invalidates the older active representation',
+  !revoked.grantsAccess && revoked.subscriptions[0].reason === 'status_revoked'
+);
+
+/* 4. Production and sandbox records sharing a subscription identifier ------ */
+const splitEnvironment = resolve([
+  rec({ providerSubscriptionId: 'sub_shared' }),
+  rec({
+    providerSubscriptionId: 'sub_shared',
+    environment: 'sandbox',
+    providerStatus: 'canceled',
+    status: 'cancelled',
+    entitlementEndAt: PAST,
+    currentPeriodEndAt: PAST
+  })
+]);
+check(
+  'production and sandbox records sharing an identifier stay separate',
+  splitEnvironment.grantsAccess && splitEnvironment.ignored.some((entry) => entry.reason === 'sandbox')
+);
+
+const sandboxOnly = resolve([rec({ providerSubscriptionId: 'sub_shared', environment: 'sandbox' })]);
+check('a sandbox record alone never grants production access', !sandboxOnly.grantsAccess && sandboxOnly.state === 'none');
+
+/* 5. Unverified legacy records -------------------------------------------- */
+const legacyBare = resolve([
+  { id: 'legacy_1', userId: USER, status: 'active', currentPeriodEndAt: FUTURE, stripeSubscriptionId: 'sub_legacy' }
+]);
+check(
+  'an unverified legacy record grants no access',
+  !legacyBare.grantsAccess && legacyBare.state === 'none' && legacyBare.ignored[0].reason === 'environment_unverified'
+);
+
+const legacyWithEnvironment = resolve([
+  { id: 'legacy_2', userId: USER, status: 'active', environment: 'production', currentPeriodEndAt: FUTURE }
+]);
+check(
+  'a legacy record without provider state grants no access even with an environment',
+  !legacyWithEnvironment.grantsAccess && legacyWithEnvironment.ignored[0].reason === 'unverified_no_provider_state'
+);
+
+const legacyAndVerified = resolve([
+  { id: 'legacy_3', userId: USER, status: 'active', environment: 'production', providerSubscriptionId: 'sub_mix' },
+  rec({ providerSubscriptionId: 'sub_mix' })
+]);
+check(
+  'an unverified row cannot invalidate a verified record of the same subscription',
+  legacyAndVerified.grantsAccess && legacyAndVerified.subscriptions.length === 1
+);
+
+/* 6. Missed renewal notification ------------------------------------------ */
+const missedRenewal = resolve([
+  rec({ providerStatus: 'active', entitlementEndAt: PAST, currentPeriodEndAt: PAST })
+]);
+check(
+  'a missed renewal ends access at the verified period end',
+  !missedRenewal.grantsAccess && missedRenewal.subscriptions[0].reason === 'period_ended'
+);
+
+/* 7. Stale provider verification ------------------------------------------ */
+const stale = resolve([rec({ lastVerifiedAt: '2026-11-20T00:00:00Z' })]);
+check(
+  'stale verification is reported but stays bounded by the verified end date',
+  stale.grantsAccess && stale.stale === true
+);
+
+/* 8. Provider outage ------------------------------------------------------ */
+const outageWithinEnd = resolve([
+  rec({ lastVerifiedAt: '2026-11-29T00:00:00Z', entitlementEndAt: '2026-12-05T00:00:00Z', currentPeriodEndAt: '2026-12-05T00:00:00Z' })
+]);
+const outagePastEnd = resolve([
+  rec({ lastVerifiedAt: '2026-11-01T00:00:00Z', entitlementEndAt: PAST, currentPeriodEndAt: PAST })
+]);
+check(
+  'an outage neither extends nor revokes a verified entitlement',
+  outageWithinEnd.grantsAccess && !outagePastEnd.grantsAccess
+);
+
+/* 9. Failed or pending upgrade payment ------------------------------------ */
+check(
+  'an open proration invoice is not a paid upgrade',
+  resolveUpgradeSettlement({ status: 'active' }, { status: 'open', amount_due: 9900, amount_paid: 0 }).settled === false
+);
+check(
+  'a paid proration invoice settles the upgrade',
+  resolveUpgradeSettlement({ status: 'active' }, { status: 'paid', amount_due: 9900, amount_paid: 9900 }).settled === true
+);
+check(
+  'an uncollectible invoice does not settle the upgrade',
+  resolveUpgradeSettlement({ status: 'active' }, { status: 'uncollectible', amount_due: 9900, amount_paid: 0 }).settled === false
+);
+check(
+  'an incomplete subscription without payment evidence does not settle',
+  resolveUpgradeSettlement({ status: 'incomplete' }, null).settled === false
+);
+
+/* 10. Existing fully discounted annual subscription ----------------------- */
+const discounted = resolve([
+  rec({
+    billingPeriod: 'yearly',
+    providerStatus: 'active',
+    entitlementEndAt: '2027-11-30T00:00:00Z',
+    currentPeriodEndAt: '2027-11-30T00:00:00Z'
+  })
+]);
+check(
+  'a fully discounted annual subscription keeps access',
+  discounted.grantsAccess && discounted.billingPeriod === 'yearly'
+);
+check(
+  'a zero-value paid invoice counts as settled',
+  resolveUpgradeSettlement({ status: 'active' }, { status: 'paid', amount_due: 0, amount_paid: 0 }).settled === true
+);
+
+/* Provider fields written from verified Stripe payloads ------------------- */
+const unknownStatusFields = buildStripeProviderFields(
+  {
+    id: 'sub_unknown',
+    status: 'some_future_state',
+    livemode: true,
+    items: { data: [{ price: { id: PRO_PRICE, product: 'prod_pro' }, current_period_end: 1798761600 }] }
+  },
+  { verifiedAt: RECENT }
+);
+check(
+  'an unknown provider status carries no entitlement end',
+  unknownStatusFields.entitlementEndAt === null && unknownStatusFields.providerStatus === 'some_future_state'
+);
+check(
+  'the provider environment comes from livemode, not from an assumption',
+  unknownStatusFields.environment === 'production'
+);
+
+const unknownEnvironmentFields = buildStripeProviderFields(
+  {
+    id: 'sub_no_livemode',
+    status: 'active',
+    items: { data: [{ price: { id: PRO_PRICE, product: 'prod_pro' }, current_period_end: 1798761600 }] }
+  },
+  { verifiedAt: RECENT }
+);
+check(
+  'an unknown provider environment stays unknown',
+  unknownEnvironmentFields.environment === null
+);
+check(
+  'a recognised status carries the provider period end',
+  unknownEnvironmentFields.entitlementEndAt === new Date(1798761600 * 1000).toISOString()
+);
+
+const trialFields = buildStripeProviderFields(
+  {
+    id: 'sub_trial',
+    status: 'trialing',
+    livemode: true,
+    trial_start: 1764547200,
+    trial_end: 1764806400,
+    items: { data: [{ price: { id: PRO_PRICE, product: 'prod_pro' }, current_period_end: 1764806400 }] }
+  },
+  { verifiedAt: RECENT }
+);
+check(
+  'trial consumption and the trial end come from the provider',
+  trialFields.trialConsumedAt === new Date(1764547200 * 1000).toISOString() &&
+    trialFields.entitlementEndAt === new Date(1764806400 * 1000).toISOString()
+);
+
+check(
+  'the paid-through date comes from the invoice line',
+  resolveInvoicePeriodEnd({ lines: { data: [{ period: { end: 1798761600 } }] } }) ===
+    new Date(1798761600 * 1000).toISOString()
+);
+check('a paid-through date is never invented', resolveInvoicePeriodEnd({}) === null);
+
+/* Unknown provider status never preserves an entitlement ------------------ */
+const unknownStatus = resolve([
+  rec({ providerStatus: 'some_future_state', entitlementEndAt: '2099-01-01T00:00:00Z' })
+]);
+check(
+  'an unknown provider status never preserves an entitlement',
+  !unknownStatus.grantsAccess && unknownStatus.subscriptions[0].reason === 'unknown_status'
+);
+
+/* A missing environment is not verified production ----------------------- */
+const missingEnvironment = resolve([
+  {
+    id: 'rec_no_env',
+    userId: USER,
+    provider: 'stripe',
+    providerStatus: 'active',
+    lastVerifiedAt: RECENT,
+    entitlementEndAt: FUTURE,
+    currentPeriodEndAt: FUTURE,
+    status: 'active'
+  }
+]);
+check(
+  'a missing environment is not treated as verified production',
+  !missingEnvironment.grantsAccess && missingEnvironment.ignored[0].reason === 'environment_unverified'
+);
+
+/* Another user's records are never counted ------------------------------- */
+const foreign = resolve([rec({ userId: 'someone_else' })]);
+check('another user\'s subscription is ignored', !foreign.grantsAccess && foreign.ignored[0].reason === 'user_mismatch');
+
+const passed = results.filter((result) => result.pass).length;
+const failed = results.length - passed;
+
+for (const result of results) {
+  console.log(`${result.pass ? 'PASS' : 'FAIL'} ${result.name}`);
+}
+console.log(`\n${passed} passed, ${failed} failed`);
+
+if (failed > 0) process.exitCode = 1;

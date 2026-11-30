@@ -2,12 +2,14 @@ import { createClientFromRequest } from 'npm:@base44/sdk@0.8.6';
 import Stripe from 'npm:stripe@17.5.0';
 import { computeStripeFee } from '../../shared/stripeFees.ts';
 import {
+  buildStripeProviderFields,
   buildSubscriptionState,
   isInvoiceOlderThan,
   isOlderSubscriptionState,
   isProtectedByExisting,
   isZeroValueInvoice,
   resolveInvoicePaidAt,
+  resolveInvoicePeriodEnd,
   resolveInvoiceSubscriptionId,
   resolveProItem,
   toIsoFromUnix
@@ -16,6 +18,26 @@ import {
 const stripe = new Stripe(Deno.env.get('STRIPE_SECRET_KEY'), {
   apiVersion: '2024-11-20.acacia'
 });
+
+/**
+ * Provider fields for a verified Stripe payload. The verification time is the
+ * moment the signed event is processed, and the environment comes from the
+ * event's livemode flag, never from an assumption.
+ */
+function providerFieldsFrom(subscription, event) {
+  return buildStripeProviderFields(subscription, {
+    verifiedAt: new Date().toISOString(),
+    eventAt: toIsoFromUnix(event?.created),
+    eventId: typeof event?.id === 'string' ? event.id : null,
+    environment: typeof event?.livemode === 'boolean' ? (event.livemode ? 'production' : 'sandbox') : null
+  });
+}
+
+function parseIsoMs(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
 
 Deno.serve(async (req) => {
   // Only accept POST requests
@@ -131,7 +153,7 @@ async function processWebhookEvent(event, base44) {
     
     case 'invoice.paid':
     case 'invoice.payment_succeeded':
-      return await handleInvoicePaid(data, base44);
+      return await handleInvoicePaid(data, base44, event);
     
     case 'charge.refunded':
       return await handleChargeRefunded(data, base44);
@@ -140,15 +162,15 @@ async function processWebhookEvent(event, base44) {
       return await handleRefundUpdated(data, base44);
     
     case 'customer.subscription.created':
-      return await handleSubscriptionCreated(data, base44);
+      return await handleSubscriptionCreated(data, base44, event);
     
     case 'customer.subscription.updated':
     case 'customer.subscription.paused':
     case 'customer.subscription.resumed':
-      return await handleSubscriptionUpdated(data, base44);
+      return await handleSubscriptionUpdated(data, base44, event);
     
     case 'customer.subscription.deleted':
-      return await handleSubscriptionDeleted(data, base44);
+      return await handleSubscriptionDeleted(data, base44, event);
     
     case 'invoice.payment_failed':
       return await handleInvoicePaymentFailed(data, base44);
@@ -332,7 +354,7 @@ async function handlePaymentIntentSucceeded(paymentIntent, base44) {
   }
 }
 
-async function handleInvoicePaid(invoice, base44) {
+async function handleInvoicePaid(invoice, base44, event) {
   console.log('Processing invoice.paid:', invoice.id);
 
   const subscriptionId = resolveInvoiceSubscriptionId(invoice);
@@ -360,6 +382,25 @@ async function handleInvoicePaid(invoice, base44) {
   const paidAt = resolveInvoicePaidAt(invoice);
   const data: Record<string, unknown> = { lastPaymentStatus: 'succeeded' };
   if (paidAt) data.lastPaymentAt = paidAt;
+
+  // A paid invoice is verified evidence of paid-through time. It extends only an
+  // entitlement whose stored provider status already grants access, so a payment
+  // can never revive a cancelled subscription. The date is the period end of the
+  // line the provider charged for, never an arithmetic guess.
+  const grantsNow = record.providerStatus === 'active' || record.providerStatus === 'trialing';
+  const paidThrough = resolveInvoicePeriodEnd(invoice);
+  if (grantsNow && paidThrough) {
+    const paidThroughMs = parseIsoMs(paidThrough);
+    const currentEnd = parseIsoMs(record.entitlementEndAt) ?? parseIsoMs(record.currentPeriodEndAt);
+    if (paidThroughMs !== null && (currentEnd === null || paidThroughMs > currentEnd)) {
+      data.entitlementEndAt = paidThrough;
+      data.currentPeriodEndAt = paidThrough;
+      data.lastVerifiedAt = new Date().toISOString();
+      const eventAt = toIsoFromUnix(event?.created);
+      if (eventAt) data.providerEventAt = eventAt;
+      if (typeof event?.id === 'string') data.providerEventId = event.id;
+    }
+  }
 
   await base44.asServiceRole.entities.UserSubscription.update(record.id, data);
 
@@ -448,7 +489,7 @@ async function upsertCityVideoSubscription(subscription, base44, userId, cityId)
   return { success: true };
 }
 
-async function handleSubscriptionCreated(subscription, base44) {
+async function handleSubscriptionCreated(subscription, base44, event) {
   console.log('Processing customer.subscription.created:', subscription.id);
   const userId = subscription.metadata?.userId;
   if (!userId) {
@@ -491,7 +532,8 @@ async function handleSubscriptionCreated(subscription, base44) {
     trialEndAt: state.trialEnd,
     currentPeriodStartAt: state.periodStart,
     currentPeriodEndAt: state.periodEnd,
-    cancelAtPeriodEnd: state.cancelAtPeriodEnd
+    cancelAtPeriodEnd: state.cancelAtPeriodEnd,
+    ...providerFieldsFrom(subscription, event)
   };
 
   if (existing.length > 0) {
@@ -502,7 +544,7 @@ async function handleSubscriptionCreated(subscription, base44) {
   return { success: true };
 }
 
-async function handleSubscriptionUpdated(subscription, base44) {
+async function handleSubscriptionUpdated(subscription, base44, event) {
   console.log('Processing customer.subscription.updated:', subscription.id);
   const cityId = subscription.metadata?.cityId;
   if (cityId) {
@@ -547,7 +589,8 @@ async function handleSubscriptionUpdated(subscription, base44) {
     trialEndAt: state.trialEnd || record.trialEndAt || null,
     currentPeriodStartAt: state.periodStart || record.currentPeriodStartAt || null,
     currentPeriodEndAt: state.periodEnd || record.currentPeriodEndAt || null,
-    cancelAtPeriodEnd: state.cancelAtPeriodEnd
+    cancelAtPeriodEnd: state.cancelAtPeriodEnd,
+    ...providerFieldsFrom(subscription, event)
   };
 
   if (state.status) {
@@ -561,7 +604,7 @@ async function handleSubscriptionUpdated(subscription, base44) {
   return { success: true };
 }
 
-async function handleSubscriptionDeleted(subscription, base44) {
+async function handleSubscriptionDeleted(subscription, base44, event) {
   console.log('Processing customer.subscription.deleted:', subscription.id);
   const cityId = subscription.metadata?.cityId;
   if (cityId) {
@@ -588,7 +631,8 @@ async function handleSubscriptionDeleted(subscription, base44) {
   await base44.asServiceRole.entities.UserSubscription.update(existing[0].id, {
     status: 'cancelled',
     cancelledAt: state.endedAt || new Date().toISOString(),
-    cancelAtPeriodEnd: false
+    cancelAtPeriodEnd: false,
+    ...providerFieldsFrom(subscription, event)
   });
   return { success: true };
 }

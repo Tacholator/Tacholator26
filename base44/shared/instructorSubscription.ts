@@ -360,3 +360,53 @@ export function classifyStripeError(error: any): { status: number; message: stri
   }
   return { status: 500, message: error?.message || 'Something went wrong. Please try again.' };
 }
+
+function invoiceIdOf(value: unknown): string | null {
+  if (typeof value === 'string' && value !== '') return value;
+  if (value && typeof value === 'object' && typeof (value as { id?: unknown }).id === 'string') {
+    return (value as { id: string }).id;
+  }
+  return null;
+}
+
+/** Latest invoice reference, whether Stripe expanded it or sent just an id. */
+export function latestInvoiceIdOf(subscription: any): string | null {
+  return invoiceIdOf(subscription?.latest_invoice);
+}
+
+/**
+ * An upgrade is settled only when the provider confirms the money was taken.
+ * Subscription status alone is not payment evidence: Stripe keeps a subscription
+ * active while a proration invoice is still open or unpaid.
+ */
+export function resolveUpgradeSettlement(
+  subscription: any,
+  invoice: any
+): { settled: boolean; reason: string | null } {
+  const billable = isPaidUpgradeStatus(subscription?.status);
+
+  if (!invoice) {
+    return billable ? { settled: true, reason: null } : { settled: false, reason: 'subscription_status' };
+  }
+
+  const invoiceStatus = typeof invoice.status === 'string' ? invoice.status : null;
+  const amountDue = Number(invoice.amount_due ?? invoice.total ?? 0);
+  const amountPaid = Number(invoice.amount_paid ?? 0);
+
+  if (invoiceStatus === 'paid') return { settled: true, reason: null };
+
+  if (invoiceStatus === 'open') {
+    // A zero-value invoice (trial or fully discounted) collects nothing and is
+    // settled the moment it is issued.
+    if (Number.isFinite(amountDue) && Number.isFinite(amountPaid) && amountDue <= amountPaid) {
+      return { settled: true, reason: null };
+    }
+    return { settled: false, reason: 'payment_pending' };
+  }
+
+  if (invoiceStatus === 'void' || invoiceStatus === 'uncollectible' || invoiceStatus === 'draft') {
+    return { settled: false, reason: 'payment_not_collected' };
+  }
+
+  return billable ? { settled: true, reason: null } : { settled: false, reason: 'subscription_status' };
+}

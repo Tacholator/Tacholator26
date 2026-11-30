@@ -93,6 +93,59 @@
         "failed"
       ],
       "description": "Last payment status"
+    },
+    "provider": {
+      "type": "string",
+      "enum": [
+        "stripe",
+        "apple",
+        "google"
+      ],
+      "description": "Billing provider that owns this subscription. Absent on legacy records, which are not treated as verified provider state."
+    },
+    "providerSubscriptionId": {
+      "type": "string",
+      "description": "Subscription identifier at the billing provider"
+    },
+    "providerProductId": {
+      "type": "string",
+      "description": "Provider product or price identifier for the plan"
+    },
+    "environment": {
+      "type": "string",
+      "enum": [
+        "production",
+        "sandbox"
+      ],
+      "description": "Provider environment the record was verified against. Absent means the environment is unknown and is never treated as verified production."
+    },
+    "providerStatus": {
+      "type": "string",
+      "description": "Raw status reported by the provider. Deliberately not an enum, so an unrecognised status is stored and refused rather than coerced into a known one."
+    },
+    "lastVerifiedAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When provider state was last read and written. Absent means the record is unverified."
+    },
+    "providerEventAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Time of the provider event that produced this state"
+    },
+    "providerEventId": {
+      "type": "string",
+      "description": "Provider event identifier, used for ordering and replay safety"
+    },
+    "trialConsumedAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the provider reports the trial started. Never cleared, so a trial cannot be reused."
+    },
+    "entitlementEndAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Verified end of paid access as reported by the provider"
     }
   },
   "required": [

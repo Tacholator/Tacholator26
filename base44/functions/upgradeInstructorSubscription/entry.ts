@@ -2,14 +2,15 @@ import { createClientFromRequest } from 'npm:@base44/sdk@0.8.23';
 import Stripe from 'npm:stripe@17.5.0';
 import {
   isBlockingLocalStatus,
-  isPaidUpgradeStatus,
   isUpgradeEligible,
+  latestInvoiceIdOf,
+  resolveUpgradeSettlement,
   subscriptionBelongsToUser,
   billingPeriodForSubscription,
   buildUpgradeIdempotencyKey,
   classifyStripeError
 } from '../../shared/instructorSubscription.ts';
-import { buildSubscriptionState } from '../../shared/subscriptionSync.ts';
+import { buildStripeProviderFields, buildSubscriptionState } from '../../shared/subscriptionSync.ts';
 
 const STRIPE_API_VERSION = '2024-11-20.acacia';
 
@@ -72,12 +73,26 @@ export default async function (req) {
       }, { status: failure.status });
     }
 
+    // The proration invoice is the payment evidence. Subscription status alone
+    // can stay active while that invoice is still open or uncollectible.
+    const invoiceId = latestInvoiceIdOf(updated);
+    let invoice = null;
+    if (invoiceId) {
+      invoice = await stripe.invoices.retrieve(invoiceId).catch((error) => {
+        console.error('upgradeInstructorSubscription: invoice lookup failed', error?.message);
+        return null;
+      });
+    }
+
+    const settlement = resolveUpgradeSettlement(updated, invoice);
+
     // Local state comes from the verified provider response only.
     const state = buildSubscriptionState(updated);
-    const data = {
+    const data: Record<string, unknown> = {
       cancelAtPeriodEnd: state.cancelAtPeriodEnd,
       currentPeriodStartAt: state.periodStart || record.currentPeriodStartAt || null,
-      currentPeriodEndAt: state.periodEnd || record.currentPeriodEndAt || null
+      currentPeriodEndAt: state.periodEnd || record.currentPeriodEndAt || null,
+      ...buildStripeProviderFields(updated, { verifiedAt: new Date().toISOString() })
     };
 
     const period = billingPeriodForSubscription(updated);
@@ -87,13 +102,17 @@ export default async function (req) {
 
     await base44.asServiceRole.entities.UserSubscription.update(record.id, data);
 
-    // A proration payment that was not taken leaves the subscription incomplete
-    // or past due. That is a real, synced state, but it is not a paid upgrade.
-    if (!isPaidUpgradeStatus(updated.status)) {
+    // A proration payment that was not taken leaves the subscription incomplete,
+    // past due, or active with an open invoice. That is a real, synced state, but
+    // it is not a paid upgrade.
+    if (!settlement.settled) {
       return Response.json({
         success: false,
         code: 'upgrade_incomplete',
-        error: 'Your upgrade did not complete because the payment was not taken. Please check your payment method and try again.'
+        reason: settlement.reason,
+        error: settlement.reason === 'payment_pending'
+          ? 'Your upgrade is waiting for the payment to clear. Your plan will change once it does.'
+          : 'Your upgrade did not complete because the payment was not taken. Please check your payment method and try again.'
       }, { status: 402 });
     }
 

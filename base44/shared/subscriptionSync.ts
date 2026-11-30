@@ -210,3 +210,96 @@ export function isInvoiceOlderThan(invoice: any, lastPaymentAt?: string | null):
   if (!Number.isFinite(createdMs) || !Number.isFinite(lastMs)) return false;
   return createdMs < lastMs;
 }
+
+/* -------------------------------------------------------------------------- */
+/* Provider identity for the unified entitlement path                          */
+/* -------------------------------------------------------------------------- */
+
+/** Stripe statuses this app knows how to judge. */
+const KNOWN_STRIPE_STATUSES = new Set(Object.keys(STATUS_MAP));
+
+/**
+ * The environment comes from the provider, never from an assumption. A payload
+ * that does not say stays unknown, and an unknown environment is not evidence
+ * of production.
+ */
+export function resolveStripeEnvironment(subscription: any): 'production' | 'sandbox' | null {
+  if (typeof subscription?.livemode === 'boolean') {
+    return subscription.livemode ? 'production' : 'sandbox';
+  }
+  return null;
+}
+
+export interface ProviderFieldMeta {
+  /** When provider state was actually read. Never a guessed or rounded value. */
+  verifiedAt: string;
+  eventAt?: string | null;
+  eventId?: string | null;
+  environment?: 'production' | 'sandbox' | null;
+}
+
+export interface ProviderFields {
+  provider: 'stripe';
+  providerSubscriptionId: string | null;
+  providerProductId: string | null;
+  providerStatus: string | null;
+  environment: 'production' | 'sandbox' | null;
+  lastVerifiedAt: string;
+  entitlementEndAt: string | null;
+  providerEventAt?: string;
+  providerEventId?: string;
+  trialConsumedAt?: string;
+}
+
+/**
+ * Builds the provider fields from a verified Stripe subscription. Every value is
+ * read from the provider payload: no date is derived by arithmetic and no
+ * environment is assumed. An unrecognised status deliberately yields no end
+ * date, so an unknown state can never carry an open-ended entitlement.
+ */
+export function buildStripeProviderFields(subscription: any, meta: ProviderFieldMeta): ProviderFields {
+  const state = buildSubscriptionState(subscription);
+  const period = resolveSubscriptionPeriod(subscription);
+  const item = resolveProItem(subscription);
+  const priceId = idOf(item?.price);
+  const productId = idOf(item?.price?.product) || priceId;
+  const rawStatus = typeof subscription?.status === 'string' ? subscription.status : null;
+
+  let entitlementEndAt: string | null = null;
+  if (rawStatus === 'canceled') {
+    entitlementEndAt = state.endedAt;
+  } else if (rawStatus === 'trialing') {
+    entitlementEndAt = state.trialEnd || period.end;
+  } else if (rawStatus && KNOWN_STRIPE_STATUSES.has(rawStatus)) {
+    entitlementEndAt = period.end;
+  }
+
+  const fields: ProviderFields = {
+    provider: 'stripe',
+    providerSubscriptionId: idOf(subscription?.id),
+    providerProductId: productId,
+    providerStatus: rawStatus,
+    environment: meta.environment ?? resolveStripeEnvironment(subscription),
+    lastVerifiedAt: meta.verifiedAt,
+    entitlementEndAt
+  };
+
+  if (meta.eventAt) fields.providerEventAt = meta.eventAt;
+  if (meta.eventId) fields.providerEventId = meta.eventId;
+
+  // Only ever set from a real provider trial start, and never cleared.
+  const trialConsumedAt = toIsoFromUnix(subscription?.trial_start);
+  if (trialConsumedAt) fields.trialConsumedAt = trialConsumedAt;
+
+  return fields;
+}
+
+/**
+ * Paid-through date proven by a paid invoice: the line period end, falling back
+ * to the invoice period end. Never guessed.
+ */
+export function resolveInvoicePeriodEnd(invoice: any): string | null {
+  const fromLine = toIsoFromUnix(invoice?.lines?.data?.[0]?.period?.end);
+  if (fromLine) return fromLine;
+  return toIsoFromUnix(invoice?.period_end);
+}

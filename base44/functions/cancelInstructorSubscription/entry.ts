@@ -7,7 +7,7 @@ import {
   buildCancellationIdempotencyKey,
   classifyStripeError
 } from '../../shared/instructorSubscription.ts';
-import { buildSubscriptionState } from '../../shared/subscriptionSync.ts';
+import { buildStripeProviderFields, buildSubscriptionState } from '../../shared/subscriptionSync.ts';
 
 const STRIPE_API_VERSION = '2024-11-20.acacia';
 
@@ -17,7 +17,8 @@ async function syncLocalState(base44, record, subscription) {
   const data = {
     cancelAtPeriodEnd: state.cancelAtPeriodEnd,
     currentPeriodStartAt: state.periodStart || record.currentPeriodStartAt || null,
-    currentPeriodEndAt: state.periodEnd || record.currentPeriodEndAt || null
+    currentPeriodEndAt: state.periodEnd || record.currentPeriodEndAt || null,
+    ...buildStripeProviderFields(subscription, { verifiedAt: new Date().toISOString() })
   };
 
   if (state.status) data.status = state.status;

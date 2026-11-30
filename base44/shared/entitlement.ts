@@ -8,19 +8,32 @@
  *
  * Rules, in order:
  *  - a record only counts when it belongs to the authenticated user, targets a
- *    supported provider, and was written for the environment being resolved;
+ *    supported provider, and names the environment it was verified in;
+ *  - a record only counts when the provider confirmed its status and a real
+ *    verification time was written, so an unverified legacy record never grants
+ *    access on its own;
+ *  - records are grouped by provider, environment and provider subscription
+ *    identity, so two distinct subscriptions never overwrite each other while
+ *    duplicate representations of one subscription resolve to the newest;
  *  - access is decided from the provider status plus a verified end date, never
  *    from the local status alone;
  *  - past due, unpaid, incomplete, revoked, expired and unknown states never
  *    grant access, and neither does a missing or invalid date;
  *  - a scheduled cancellation keeps access until its confirmed termination date;
- *  - every provider is evaluated, so one lapsing provider cannot remove access
- *    another provider still grants.
+ *  - every subscription is evaluated, so one lapsing subscription cannot remove
+ *    access another one still grants.
  */
 
 export type Provider = 'stripe' | 'apple' | 'google';
 export type EntitlementState = 'valid' | 'expired' | 'none';
 export type Environment = 'production' | 'sandbox';
+
+/**
+ * How old a verification may be before it is reported as stale. Staleness never
+ * grants or removes access on its own: access stays bounded by the verified end
+ * date, so an outage cannot extend an entitlement or lock a paying user out.
+ */
+export const DEFAULT_VERIFICATION_FRESHNESS_MS = 48 * 60 * 60 * 1000;
 
 export interface EntitlementRecord {
   id?: string;
@@ -43,6 +56,8 @@ export interface EntitlementRecord {
   lastVerifiedAt?: string;
   providerEventAt?: string;
   providerEventId?: string;
+  stripeCustomerId?: string;
+  stripeSubscriptionId?: string;
   updated_date?: string;
   updatedAt?: string;
   created_date?: string;
@@ -53,11 +68,30 @@ export interface RecordVerdict {
   provider: Provider | null;
   status: string | null;
   environment: Environment | null;
+  subscriptionKey: string | null;
+  verified: boolean;
+  stale: boolean;
   grantsAccess: boolean;
   endsAt: string | null;
   cancellationScheduled: boolean;
   trial: boolean;
   reason: string;
+}
+
+export interface SubscriptionSummary {
+  provider: Provider;
+  environment: Environment;
+  subscriptionKey: string;
+  recordId: string | null;
+  verified: boolean;
+  stale: boolean;
+  grantsAccess: boolean;
+  status: string | null;
+  endsAt: string | null;
+  cancellationScheduled: boolean;
+  trial: boolean;
+  reason: string;
+  representations: number;
 }
 
 export interface ProviderSummary {
@@ -69,6 +103,7 @@ export interface ProviderSummary {
   trial: boolean;
   reason: string;
   recordId: string | null;
+  subscriptions: number;
 }
 
 export interface Entitlement {
@@ -82,6 +117,8 @@ export interface Entitlement {
   cancellationScheduled: boolean;
   trial: boolean;
   trialEndsAt: string | null;
+  stale: boolean;
+  subscriptions: SubscriptionSummary[];
   providers: ProviderSummary[];
   ignored: { recordId: string | null; reason: string }[];
   evaluatedAt: string;
@@ -133,9 +170,9 @@ const GRACE_STATUSES: Record<Provider, string[]> = {
 };
 
 /**
- * Legacy records predate the provider fields, so their local status stands in
- * for the provider status. `grace` is deliberately not mapped to a provider
- * status: a local grace flag is not verified provider state.
+ * Legacy records predate the provider fields, so their local status can still be
+ * reported. `grace` is deliberately not mapped to a provider status: a local
+ * grace flag is not verified provider state.
  */
 const LOCAL_STATUS_MAP: Record<string, string> = {
   active: 'active',
@@ -148,12 +185,21 @@ const LOCAL_STATUS_MAP: Record<string, string> = {
   none: 'none'
 };
 
-const IGNORED_REASONS = [
+/**
+ * Reasons that remove a record from evaluation entirely: it is not the user's,
+ * not a supported provider, not attributable to an environment, or not verified
+ * provider state. Unverified records are reported so reconciliation can see
+ * them, but they never take part in the access decision.
+ */
+const EXCLUDED_REASONS = [
   'invalid_record',
   'user_mismatch',
   'unsupported_provider',
   'unknown_environment',
-  'sandbox'
+  'environment_unverified',
+  'sandbox',
+  'unverified_no_provider_state',
+  'unverified_no_verification_time'
 ];
 
 export function parseTime(value: unknown): number | null {
@@ -199,7 +245,7 @@ function resolveProvider(record: EntitlementRecord): Provider | null {
 }
 
 function normalizeEnvironment(value: unknown): Environment | null {
-  if (typeof value !== 'string' || !value.trim()) return 'production';
+  if (typeof value !== 'string' || !value.trim()) return null;
   const normalized = value.trim().toLowerCase();
   if (normalized === 'production' || normalized === 'live') return 'production';
   if (normalized === 'sandbox' || normalized === 'test') return 'sandbox';
@@ -214,36 +260,62 @@ function resolveStatus(record: EntitlementRecord): string | null {
   return normalizeProviderStatus(LOCAL_STATUS_MAP[local]) || local;
 }
 
-function recordRank(record: EntitlementRecord) {
-  const identity = record.providerSubscriptionId || record.providerStatus ? 1 : 0;
-  const verified = firstTime([record.providerEventAt, record.lastVerifiedAt]);
-  const touched = firstTime([record.updated_date, record.updatedAt, record.created_date]);
-  return { identity, verified, touched, id: String(record.id || '') };
+/** Provider subscription identity, falling back to the legacy Stripe field. */
+export function subscriptionKeyOf(record: EntitlementRecord): string | null {
+  const candidates = [record.providerSubscriptionId, record.stripeSubscriptionId];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
+  }
+  return null;
 }
 
-/** Positive when `a` is the more authoritative of two records for one provider. */
-function compareRank(a: EntitlementRecord, b: EntitlementRecord): number {
-  const left = recordRank(a);
-  const right = recordRank(b);
-  if (left.identity !== right.identity) return left.identity - right.identity;
-  if ((left.verified === null) !== (right.verified === null)) return left.verified === null ? -1 : 1;
-  if (left.verified !== null && right.verified !== null && left.verified !== right.verified) {
-    return left.verified - right.verified;
+/** A record is verified only with a provider status and a real verification time. */
+function isVerified(record: EntitlementRecord): boolean {
+  return !!normalizeProviderStatus(record.providerStatus) && parseTime(record.lastVerifiedAt) !== null;
+}
+
+/**
+ * Ordering of representations of one subscription: a verified record always
+ * outranks an unverified one, then the newest provider event wins. This is what
+ * lets a newer verified revocation invalidate an older active representation
+ * while an unverified legacy row can never invalidate verified state.
+ */
+function compareRepresentation(
+  a: { record: EntitlementRecord; verdict: RecordVerdict },
+  b: { record: EntitlementRecord; verdict: RecordVerdict }
+): number {
+  if (a.verdict.verified !== b.verdict.verified) return a.verdict.verified ? 1 : -1;
+
+  const leftEvent = firstTime([a.record.providerEventAt, a.record.lastVerifiedAt]);
+  const rightEvent = firstTime([b.record.providerEventAt, b.record.lastVerifiedAt]);
+  if ((leftEvent === null) !== (rightEvent === null)) return leftEvent === null ? -1 : 1;
+  if (leftEvent !== null && rightEvent !== null && leftEvent !== rightEvent) return leftEvent - rightEvent;
+
+  const leftTouched = firstTime([a.record.updated_date, a.record.updatedAt, a.record.created_date]);
+  const rightTouched = firstTime([b.record.updated_date, b.record.updatedAt, b.record.created_date]);
+  if ((leftTouched === null) !== (rightTouched === null)) return leftTouched === null ? -1 : 1;
+  if (leftTouched !== null && rightTouched !== null && leftTouched !== rightTouched) {
+    return leftTouched - rightTouched;
   }
-  if ((left.touched === null) !== (right.touched === null)) return left.touched === null ? -1 : 1;
-  if (left.touched !== null && right.touched !== null && left.touched !== right.touched) {
-    return left.touched - right.touched;
-  }
-  if (left.id === right.id) return 0;
-  return left.id > right.id ? 1 : -1;
+
+  const leftId = String(a.record.id || '');
+  const rightId = String(b.record.id || '');
+  if (leftId === rightId) return 0;
+  return leftId > rightId ? 1 : -1;
 }
 
 export function evaluateRecord(
   record: EntitlementRecord,
-  options: { userId?: string | null; now?: Date | number | string; environment?: Environment } = {}
+  options: {
+    userId?: string | null;
+    now?: Date | number | string;
+    environment?: Environment;
+    verificationFreshnessMs?: number;
+  } = {}
 ): RecordVerdict {
   const nowMs = parseTime(options.now) ?? Date.now();
   const target = options.environment || 'production';
+  const freshnessMs = options.verificationFreshnessMs ?? DEFAULT_VERIFICATION_FRESHNESS_MS;
   const userId = options.userId || null;
 
   const base: RecordVerdict = {
@@ -251,6 +323,9 @@ export function evaluateRecord(
     provider: null,
     status: null,
     environment: null,
+    subscriptionKey: null,
+    verified: false,
+    stale: false,
     grantsAccess: false,
     endsAt: null,
     cancellationScheduled: false,
@@ -264,24 +339,53 @@ export function evaluateRecord(
   const provider = resolveProvider(record);
   if (!provider) return { ...base, reason: 'unsupported_provider' };
 
+  // A missing environment is not evidence of production. Only a record that
+  // names the environment it was verified in may grant access.
+  const rawEnvironment = typeof record.environment === 'string' ? record.environment.trim() : '';
   const environment = normalizeEnvironment(record.environment);
+  if (!rawEnvironment) return { ...base, provider, reason: 'environment_unverified' };
   if (!environment) return { ...base, provider, reason: 'unknown_environment' };
   if (target === 'production' && environment === 'sandbox') {
     return { ...base, provider, environment, reason: 'sandbox' };
   }
 
   const status = resolveStatus(record);
+  const subscriptionKey = subscriptionKeyOf(record);
   if (!status || status === 'none') {
-    return { ...base, provider, environment, reason: 'no_plan' };
+    return { ...base, provider, environment, subscriptionKey, reason: 'no_plan' };
   }
 
-  const rule = ACCESS_BY_PROVIDER[provider][status];
-  if (!rule) {
+  const providerStatus = normalizeProviderStatus(record.providerStatus);
+  if (!providerStatus) {
     return {
       ...base,
       provider,
       environment,
       status,
+      subscriptionKey,
+      reason: 'unverified_no_provider_state'
+    };
+  }
+
+  const verifiedAt = parseTime(record.lastVerifiedAt);
+  if (verifiedAt === null) {
+    return {
+      ...base,
+      provider,
+      environment,
+      status,
+      subscriptionKey,
+      reason: 'unverified_no_verification_time'
+    };
+  }
+
+  const stale = nowMs - verifiedAt > freshnessMs;
+  const verifiedBase = { ...base, provider, environment, status, subscriptionKey, verified: true, stale };
+
+  const rule = ACCESS_BY_PROVIDER[provider][status];
+  if (!rule) {
+    return {
+      ...verifiedBase,
       reason: status === 'grace' ? 'grace_unverified' : 'unknown_status'
     };
   }
@@ -297,29 +401,17 @@ export function evaluateRecord(
   const cancellationScheduled = record.cancelAtPeriodEnd === true;
 
   if (endsAtMs === null) {
-    return { ...base, provider, environment, status, trial, cancellationScheduled, reason: 'missing_dates' };
+    return { ...verifiedBase, trial, cancellationScheduled, reason: 'missing_dates' };
   }
 
   const endsAt = toIso(endsAtMs);
   if (rule === 'deny') {
-    return {
-      ...base,
-      provider,
-      environment,
-      status,
-      trial,
-      endsAt,
-      cancellationScheduled,
-      reason: `status_${status}`
-    };
+    return { ...verifiedBase, trial, endsAt, cancellationScheduled, reason: `status_${status}` };
   }
 
   if (endsAtMs <= nowMs) {
     return {
-      ...base,
-      provider,
-      environment,
-      status,
+      ...verifiedBase,
       trial,
       endsAt,
       cancellationScheduled,
@@ -328,10 +420,7 @@ export function evaluateRecord(
   }
 
   return {
-    ...base,
-    provider,
-    environment,
-    status,
+    ...verifiedBase,
     trial,
     endsAt,
     cancellationScheduled,
@@ -344,16 +433,18 @@ export function resolveEntitlement({
   userId = null,
   records = [],
   now = new Date(),
-  environment = 'production'
+  environment = 'production',
+  verificationFreshnessMs = DEFAULT_VERIFICATION_FRESHNESS_MS
 }: {
   userId?: string | null;
   records?: EntitlementRecord[];
   now?: Date | number | string;
   environment?: Environment;
+  verificationFreshnessMs?: number;
 } = {}): Entitlement {
   const nowMs = parseTime(now) ?? Date.now();
   const list = Array.isArray(records) ? records : [];
-  const options = { userId, now: nowMs, environment };
+  const options = { userId, now: nowMs, environment, verificationFreshnessMs };
 
   const entries = list.map((record) => ({
     record,
@@ -361,46 +452,109 @@ export function resolveEntitlement({
   }));
 
   const ignored = entries
-    .filter(({ verdict }) => IGNORED_REASONS.includes(verdict.reason))
+    .filter(({ verdict }) => EXCLUDED_REASONS.includes(verdict.reason))
     .map(({ verdict }) => ({ recordId: verdict.recordId, reason: verdict.reason }));
 
-  // One authoritative record per provider: the newest verified state wins, and
-  // a placeholder row without provider identity can never shadow a real one.
-  const authoritative = new Map<Provider, { record: EntitlementRecord; verdict: RecordVerdict }>();
+  // Group by provider, environment and subscription identity: distinct
+  // subscriptions stay independent, duplicates of one subscription collapse to
+  // its most authoritative representation.
+  const groups = new Map<string, { record: EntitlementRecord; verdict: RecordVerdict; count: number }>();
   for (const entry of entries) {
     const { verdict } = entry;
-    if (!verdict.provider || IGNORED_REASONS.includes(verdict.reason)) continue;
-    const current = authoritative.get(verdict.provider);
-    if (!current || compareRank(entry.record, current.record) > 0) {
-      authoritative.set(verdict.provider, entry);
+    if (!verdict.provider || EXCLUDED_REASONS.includes(verdict.reason)) continue;
+    const key = `${verdict.provider}|${verdict.environment}|${verdict.subscriptionKey || 'unidentified'}`;
+    const current = groups.get(key);
+    if (!current) {
+      groups.set(key, { ...entry, count: 1 });
+      continue;
+    }
+    const count = current.count + 1;
+    if (compareRepresentation(entry, current) > 0) {
+      groups.set(key, { ...entry, count });
+    } else {
+      groups.set(key, { ...current, count });
     }
   }
 
-  const providers: ProviderSummary[] = [...authoritative.values()]
-    .map(({ verdict }) => ({
-      provider: verdict.provider as Provider,
-      grantsAccess: verdict.grantsAccess,
-      status: verdict.status,
-      endsAt: verdict.endsAt,
-      cancellationScheduled: verdict.cancellationScheduled,
-      trial: verdict.trial,
-      reason: verdict.reason,
-      recordId: verdict.recordId
+  const subscriptions: SubscriptionSummary[] = [...groups.entries()]
+    .map(([key, group]) => ({
+      provider: group.verdict.provider as Provider,
+      environment: group.verdict.environment as Environment,
+      subscriptionKey: group.verdict.subscriptionKey || 'unidentified',
+      recordId: group.verdict.recordId,
+      verified: group.verdict.verified,
+      stale: group.verdict.stale,
+      grantsAccess: group.verdict.grantsAccess,
+      status: group.verdict.status,
+      endsAt: group.verdict.endsAt,
+      cancellationScheduled: group.verdict.cancellationScheduled,
+      trial: group.verdict.trial,
+      reason: group.verdict.reason,
+      representations: group.count,
+      groupKey: key
     }))
-    .sort((a, b) => (a.provider < b.provider ? -1 : a.provider > b.provider ? 1 : 0));
+    .sort((a, b) => (a.groupKey < b.groupKey ? -1 : a.groupKey > b.groupKey ? 1 : 0))
+    .map(({ groupKey, ...summary }) => summary);
 
-  const granting = [...authoritative.values()].filter(({ verdict }) => verdict.grantsAccess);
-  granting.sort((a, b) => {
-    const left = parseTime(a.verdict.endsAt) ?? 0;
-    const right = parseTime(b.verdict.endsAt) ?? 0;
-    if (left !== right) return right - left;
-    const aProvider = a.verdict.provider || '';
-    const bProvider = b.verdict.provider || '';
-    return aProvider < bProvider ? -1 : aProvider > bProvider ? 1 : 0;
-  });
+  const granting = [...groups.values()]
+    .filter(({ verdict }) => verdict.grantsAccess)
+    .sort((a, b) => {
+      const left = parseTime(a.verdict.endsAt) ?? 0;
+      const right = parseTime(b.verdict.endsAt) ?? 0;
+      if (left !== right) return right - left;
+      const aKey = `${a.verdict.provider}|${a.verdict.subscriptionKey}`;
+      const bKey = `${b.verdict.provider}|${b.verdict.subscriptionKey}`;
+      return aKey < bKey ? -1 : aKey > bKey ? 1 : 0;
+    });
 
   const winner = granting[0] || null;
-  const meaningful = providers.filter((provider) => provider.reason !== 'no_plan');
+
+  // One rollup per provider, for callers that only need the provider verdict.
+  const rollups = new Map<Provider, ProviderSummary>();
+  for (const { verdict } of groups.values()) {
+    const provider = verdict.provider as Provider;
+    const current = rollups.get(provider);
+    if (!current) {
+      rollups.set(provider, {
+        provider,
+        grantsAccess: verdict.grantsAccess,
+        status: verdict.status,
+        endsAt: verdict.endsAt,
+        cancellationScheduled: verdict.cancellationScheduled,
+        trial: verdict.trial,
+        reason: verdict.reason,
+        recordId: verdict.recordId,
+        subscriptions: 1
+      });
+      continue;
+    }
+    const currentEnd = parseTime(current.endsAt) ?? 0;
+    const candidateEnd = parseTime(verdict.endsAt) ?? 0;
+    const better = verdict.grantsAccess && !current.grantsAccess
+      ? true
+      : verdict.grantsAccess === current.grantsAccess && candidateEnd > currentEnd;
+    rollups.set(provider, {
+      ...(better
+        ? {
+            grantsAccess: verdict.grantsAccess,
+            status: verdict.status,
+            endsAt: verdict.endsAt,
+            cancellationScheduled: verdict.cancellationScheduled,
+            trial: verdict.trial,
+            reason: verdict.reason,
+            recordId: verdict.recordId
+          }
+        : {}),
+      provider,
+      subscriptions: current.subscriptions + 1
+    });
+  }
+
+  const providers = [...rollups.values()].sort((a, b) =>
+    a.provider < b.provider ? -1 : a.provider > b.provider ? 1 : 0
+  );
+
+  const meaningful = subscriptions.filter((subscription) => subscription.reason !== 'no_plan');
   const state: EntitlementState = winner ? 'valid' : meaningful.length ? 'expired' : 'none';
 
   return {
@@ -414,6 +568,8 @@ export function resolveEntitlement({
     cancellationScheduled: winner ? winner.verdict.cancellationScheduled : false,
     trial: winner ? winner.verdict.trial : false,
     trialEndsAt: winner && winner.verdict.trial ? winner.verdict.endsAt : null,
+    stale: winner ? winner.verdict.stale : false,
+    subscriptions,
     providers,
     ignored,
     evaluatedAt: new Date(nowMs).toISOString()
