@@ -138,6 +138,10 @@ const ACCESS_BY_PROVIDER: Record<Provider, Record<string, 'grant' | 'deny'>> = {
   },
   apple: {
     active: 'grant',
+    trialing: 'grant',
+    // A cancellation keeps the period already paid for: access stays bounded by
+    // the verified period end, so this can never outlive what was purchased.
+    canceled: 'grant',
     billing_grace_period: 'grant',
     expired: 'deny',
     revoked: 'deny',
@@ -145,6 +149,8 @@ const ACCESS_BY_PROVIDER: Record<Provider, Record<string, 'grant' | 'deny'>> = {
   },
   google: {
     active: 'grant',
+    trialing: 'grant',
+    canceled: 'grant',
     in_grace_period: 'grant',
     on_hold: 'deny',
     paused: 'deny',
@@ -158,8 +164,8 @@ const ACCESS_BY_PROVIDER: Record<Provider, Record<string, 'grant' | 'deny'>> = {
 /** Statuses whose end date is the trial end rather than a paid period end. */
 const TRIAL_STATUSES: Record<Provider, string[]> = {
   stripe: ['trialing'],
-  apple: [],
-  google: []
+  apple: ['trialing'],
+  google: ['trialing']
 };
 
 /** Statuses whose end date is an explicit provider grace end. */
