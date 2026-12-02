@@ -19,6 +19,7 @@ import TopTenReasonsBento from '@/components/dashboard/TopTenReasonsBento';
 import ShowMeTellMeBento from '@/components/dashboard/ShowMeTellMeBento';
 import OnboardingPopup from '@/components/onboarding/OnboardingPopup';
 import InstructorAppTour from '@/components/onboarding/InstructorAppTour';
+import { useInstructorSubscription } from '@/hooks/useInstructorSubscription';
 
 // Warm color palette - stable per section
 const warmPalette = {
@@ -208,17 +209,19 @@ export default function InstructorDashboard() {
     enabled: !!user?.id && !isPupilCheckLoading && !pupilCheck
   });
 
-  const subscriptionEnabled = !!user?.id && !isPupilCheckLoading && !pupilCheck;
-  const { data: subscription, isLoading: isSubscriptionLoading } = useQuery({
-    queryKey: ['userSubscription', user?.id],
-    queryFn: async () => {
-      if (!user?.id) return null;
-      const subs = await base44.entities.UserSubscription.filter({ userId: user.id });
-      return subs.length > 0 ? subs[0] : null;
-    },
-    enabled: subscriptionEnabled
-  });
-  const isSubscriptionReady = subscriptionEnabled && !isSubscriptionLoading;
+  // Instructor-only entitlement check: skipped entirely for learner accounts.
+  const subscriptionUserId = user?.id && !isPupilCheckLoading && !pupilCheck ? user.id : null;
+  const {
+    hasEntitledAccess: hasSubscriptionAccess,
+    isLoading: isSubscriptionLoading,
+    isUnavailable: isSubscriptionUnavailable,
+    isDegraded: isSubscriptionDegraded
+  } = useInstructorSubscription(subscriptionUserId);
+  // Never prompt while loading, unavailable or awaiting re-verification.
+  const isSubscriptionReady = !!subscriptionUserId
+    && !isSubscriptionLoading
+    && !isSubscriptionUnavailable
+    && !isSubscriptionDegraded;
 
   const { data: availableSlotsToday = [] } = useQuery({
     queryKey: ['availableSlotsToday', user?.id],
@@ -405,11 +408,7 @@ export default function InstructorDashboard() {
         <div className="space-y-4">
 
           {/* Subscription Upgrade Card - Show if no active subscription */}
-          {isSubscriptionReady && !(
-            subscription?.status === 'active' ||
-            subscription?.status === 'grace' ||
-            (subscription?.status === 'trialing' && !!subscription?.trialEndAt && new Date(subscription.trialEndAt) > new Date())
-          ) ? (
+          {isSubscriptionReady && !hasSubscriptionAccess ? (
             <Card className="bg-gradient-to-r from-[#F7B602] to-amber-500 border-0 shadow-md overflow-hidden">
               <CardContent className="p-6">
                 <div className="flex items-start justify-between gap-4">
