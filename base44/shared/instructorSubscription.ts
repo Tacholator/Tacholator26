@@ -5,7 +5,7 @@
  * so every decision can be tested against synthetic fixtures.
  */
 
-import { PRO_PRICE_IDS, resolveProItem } from './subscriptionSync.ts';
+import { PRO_CURRENT_PRICES, proBillingPeriodForPriceId, resolveProItem } from './subscriptionSync.ts';
 
 export const TRIAL_DAYS = 3;
 
@@ -51,10 +51,14 @@ export function selectStripeCustomerRecord(
   ) || null;
 }
 
-/** Billing period to configured Stripe price. */
+/**
+ * The prices a new purchase may use. Legacy prices stay recognised elsewhere
+ * (entitlement, reconciliation, webhooks) but are never selected here, so no new
+ * checkout or upgrade can land on one.
+ */
 export const BILLING_PERIODS: Record<'monthly' | 'yearly', string> = {
-  monthly: PRO_PRICE_IDS[0],
-  yearly: PRO_PRICE_IDS[1]
+  monthly: PRO_CURRENT_PRICES.monthly,
+  yearly: PRO_CURRENT_PRICES.yearly
 };
 
 export function isSupportedBillingPeriod(value: unknown): value is 'monthly' | 'yearly' {
@@ -361,10 +365,13 @@ export function isUpgradeEligible(subscription: any): {
   const priceId = typeof item.price === 'string' ? item.price : item.price?.id;
   if (!itemId || !priceId) return { ok: false, reason: 'no_item', message: UPGRADE_MESSAGES.no_item };
 
-  if (priceId === BILLING_PERIODS.yearly) {
+  // Any recognised annual price is already annual, legacy included.
+  const currentPeriod = proBillingPeriodForPriceId(priceId);
+  if (currentPeriod === 'yearly') {
     return { ok: false, reason: 'already_yearly', message: UPGRADE_MESSAGES.already_yearly };
   }
-  if (priceId !== BILLING_PERIODS.monthly) {
+  // A monthly subscriber on either price upgrades onto the current annual price.
+  if (currentPeriod !== 'monthly') {
     return { ok: false, reason: 'unsupported_price', message: UPGRADE_MESSAGES.unsupported_price };
   }
   if (subscription.cancel_at_period_end === true) {
@@ -381,9 +388,7 @@ export function isUpgradeEligible(subscription: any): {
 }
 
 export function billingPeriodForPriceId(priceId: unknown): 'monthly' | 'yearly' | null {
-  if (priceId === BILLING_PERIODS.monthly) return 'monthly';
-  if (priceId === BILLING_PERIODS.yearly) return 'yearly';
-  return null;
+  return proBillingPeriodForPriceId(priceId);
 }
 
 /** Billing period read from the verified provider subscription, never from the request. */

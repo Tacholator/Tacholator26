@@ -5,10 +5,32 @@
  * so they can be unit tested against synthetic fixtures.
  */
 
-/** Recognised Instructor Pro prices (monthly, yearly). */
-export const PRO_PRICE_IDS = [
+/**
+ * Instructor Pro Stripe prices, verified directly against Stripe (live) on
+ * 2026-12-03. Two sets are kept deliberately distinct:
+ *
+ *  - current: the only prices a new purchase, checkout session or upgrade may use;
+ *  - legacy: still recognised for existing subscriptions, renewals, cancellations,
+ *    reconciliation, entitlement and historical transactions.
+ *
+ * Recognition is by explicit price id. Product ownership is never used, because
+ * the Tacholator product carries prices that are not Instructor Pro.
+ */
+export const PRO_CURRENT_PRICES = {
+  monthly: 'price_1Uieky2aulA4vtEcUpPS12C5',
+  yearly: 'price_1UiekW2aulA4vtEcNk5u6vUE'
+} as const;
+
+export const PRO_LEGACY_PRICE_IDS = [
   'price_1TJfuF2aulA4vtEcDoXVjjjN',
   'price_1TJfuF2aulA4vtEcBLRSlsWC'
+] as const;
+
+/** Every recognised Instructor Pro price: current first, then legacy. */
+export const PRO_PRICE_IDS: string[] = [
+  PRO_CURRENT_PRICES.monthly,
+  PRO_CURRENT_PRICES.yearly,
+  ...PRO_LEGACY_PRICE_IDS
 ];
 
 /**
@@ -16,6 +38,27 @@ export const PRO_PRICE_IDS = [
  * here if a Pro price is ever replaced without a code change.
  */
 export const PRO_PRODUCT_IDS: string[] = [];
+
+/** Recognised by explicit price id only, current or legacy. */
+export function isRecognisedProPriceId(priceId: unknown): boolean {
+  return typeof priceId === 'string' && PRO_PRICE_IDS.includes(priceId);
+}
+
+export function isLegacyProPriceId(priceId: unknown): boolean {
+  return typeof priceId === 'string' && (PRO_LEGACY_PRICE_IDS as readonly string[]).includes(priceId);
+}
+
+/** Only the current prices may be charged to a new or upgrading subscriber. */
+export function isPurchasableProPriceId(priceId: unknown): boolean {
+  return priceId === PRO_CURRENT_PRICES.monthly || priceId === PRO_CURRENT_PRICES.yearly;
+}
+
+/** Billing period for any recognised price, current or legacy. */
+export function proBillingPeriodForPriceId(priceId: unknown): 'monthly' | 'yearly' | null {
+  if (priceId === PRO_CURRENT_PRICES.monthly || priceId === PRO_LEGACY_PRICE_IDS[0]) return 'monthly';
+  if (priceId === PRO_CURRENT_PRICES.yearly || priceId === PRO_LEGACY_PRICE_IDS[1]) return 'yearly';
+  return null;
+}
 
 const MIN_UNIX_SECONDS = 946684800; // 2000-01-01
 const MAX_UNIX_SECONDS = 4102444800; // 2100-01-01

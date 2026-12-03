@@ -10,7 +10,7 @@ import {
 } from './instructorSubscription.ts';
 import { resolveRevenueCatPurchaseEligibility, readAuthoritativeSubscriptions } from './revenueCat.ts';
 import { findIdentityConflicts } from './subscriptionPersistence.ts';
-import { buildSubscriptionState } from './subscriptionSync.ts';
+import { PRO_PRICE_IDS, buildSubscriptionState, isLegacyProPriceId } from './subscriptionSync.ts';
 
 /**
  * One purchase verification process for Instructor Pro.
@@ -85,6 +85,7 @@ export const PURCHASE_MESSAGES = {
   billing_issue: 'Your existing subscription has an unresolved billing issue. Please update your payment method before starting a new one.',
   pending_purchase: 'A purchase is already in progress. Please finish or cancel it before starting another.',
   checkout_outstanding: 'You already have an outstanding checkout for another Instructor Pro plan. Please complete it or wait for it to expire.',
+  checkout_legacy_outstanding: 'You have an outstanding checkout at an old Instructor Pro price. It cannot be resumed at the current price, so please complete it or let it expire, then start a new purchase.',
   multiple_checkouts: 'Multiple outstanding Instructor Pro checkout sessions were found. Please contact support before starting another purchase.',
   checkout_plan_unconfirmed: 'You already have an outstanding Instructor Pro checkout. Please complete it before starting another.',
   native_blocked_by_checkout: 'You already have an outstanding web checkout for Instructor Pro. Please complete it before purchasing in the app.',
@@ -310,7 +311,9 @@ export async function collectStripeEvidence({ stripe, user, records }: {
 
   // Outstanding checkout sessions across verified customers.
   const openSessions: OpenCheckout[] = [];
-  const proPriceIds = Object.values(BILLING_PERIODS);
+  // Every recognised price, legacy included, so an existing subscription on an
+  // old price still counts as Instructor Pro and still blocks a new purchase.
+  const proPriceIds = PRO_PRICE_IDS;
   const nowMs = Date.now();
 
   for (const customer of verifiedCustomers.values()) {
@@ -745,7 +748,13 @@ export function resolvePurchaseVerdict({
     const requestedPriceId = BILLING_PERIODS[requestedBillingPeriod];
 
     if (existing.priceId !== requestedPriceId) {
-      return blocked('checkout_outstanding', 'manage_subscription', PURCHASE_MESSAGES.checkout_outstanding);
+      // A checkout opened on a legacy price is never resumed as a current-price
+      // purchase, because the amount it would charge is not the price offered.
+      const message = isLegacyProPriceId(existing.priceId)
+        ? PURCHASE_MESSAGES.checkout_legacy_outstanding
+        : PURCHASE_MESSAGES.checkout_outstanding;
+
+      return blocked('checkout_outstanding', 'manage_subscription', message);
     }
 
     if (!isUsableCheckoutSession(existing.session, {

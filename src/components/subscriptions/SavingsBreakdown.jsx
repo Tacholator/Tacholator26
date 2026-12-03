@@ -29,14 +29,14 @@ export default function SavingsBreakdown({ savings, className = '' }) {
       </div>
 
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-xs text-slate-600">Equivalent to</span>
+        <span className="text-xs text-slate-600">Equivalent monthly cost</span>
         <span className="text-xs font-medium text-[#071739]">
           {savings.effectiveMonthlyLabel}/month
         </span>
       </div>
 
       <p className="border-t border-[#F7B602]/20 pt-1.5 text-[11px] text-slate-500">
-        Billed annually at {savings.annualLabel}
+        Billed as one annual payment of {savings.annualLabel}
       </p>
     </div>
   );
