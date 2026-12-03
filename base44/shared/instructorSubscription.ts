@@ -9,6 +9,48 @@ import { PRO_PRICE_IDS, resolveProItem } from './subscriptionSync.ts';
 
 export const TRIAL_DAYS = 3;
 
+/**
+ * Selects an unused Stripe customer record without modifying
+ * native subscriptions or historical subscription records.
+ */
+export function selectStripeCustomerRecord(
+  records: any[],
+  userId: string,
+  customerId: string
+): any | null {
+  if (!Array.isArray(records) || !userId || !customerId) {
+    return null;
+  }
+
+  const candidates = records.filter((r) =>
+    r &&
+    r.userId === userId &&
+    (
+      r.provider === 'stripe' ||
+      r.provider === undefined ||
+      r.provider === null
+    ) &&
+    (
+      r.environment === 'production' ||
+      r.environment === 'live' ||
+      r.environment === undefined ||
+      r.environment === null
+    ) &&
+    !r.stripeSubscriptionId &&
+    !r.providerSubscriptionId &&
+    r.status === 'none' &&
+    !r.trialConsumedAt &&
+    !r.trialStartAt &&
+    !r.trialEndAt
+  );
+
+  return candidates.find(
+    (r) => r.stripeCustomerId === customerId
+  ) || candidates.find(
+    (r) => !r.stripeCustomerId
+  ) || null;
+}
+
 /** Billing period to configured Stripe price. */
 export const BILLING_PERIODS: Record<'monthly' | 'yearly', string> = {
   monthly: PRO_PRICE_IDS[0],
@@ -52,6 +94,54 @@ function blockingMessage(status: string): string {
     default:
       return 'You already have a subscription.';
   }
+}
+
+export function classifyStripeProSubscription(
+  subscription: any
+): 'pro' | 'unrelated' | 'unverified' {
+  const items = subscription?.items;
+
+  if (
+    !items ||
+    !Array.isArray(items.data) ||
+    items.data.length === 0 ||
+    items.has_more !== false
+  ) {
+    return 'unverified';
+  }
+
+  for (const item of items.data) {
+    const priceId =
+      typeof item?.price === 'string'
+        ? item.price
+        : item?.price?.id;
+
+    if (
+      typeof priceId !== 'string' ||
+      !priceId.trim()
+    ) {
+      return 'unverified';
+    }
+  }
+
+  return resolveProItem(subscription)
+    ? 'pro'
+    : 'unrelated';
+}
+
+export function isKnownStripeSubscriptionStatus(
+  status: unknown
+): boolean {
+  return typeof status === 'string' && [
+    'active',
+    'trialing',
+    'past_due',
+    'unpaid',
+    'incomplete',
+    'incomplete_expired',
+    'paused',
+    'canceled'
+  ].includes(status);
 }
 
 /**
@@ -98,12 +188,55 @@ export function resolveTrialEligibility({ records = [], stripeSubscriptions = []
   stripeSubscriptions?: any[];
 }): { eligible: boolean; reason: 'local_history' | 'stripe_history' | null } {
   const localConsumed = records.some((r) => {
-    if (!r) return false;
-    if (r.trialStartAt || r.trialEndAt) return true;
+    if (!r || typeof r !== 'object') return true;
+
+    // Test purchases must not consume a production trial.
+    if (
+      r.environment === 'sandbox' ||
+      r.environment === 'test'
+    ) {
+      return false;
+    }
+
+    if (
+      r.trialConsumedAt ||
+      r.trialStartAt ||
+      r.trialEndAt
+    ) {
+      return true;
+    }
+
     if (r.status === 'trialing') return true;
-    return !!r.stripeSubscriptionId
-      && ['active', 'past_due', 'grace', 'expired', 'cancelled'].includes(r.status);
+
+    const hasSubscriptionIdentity = !!(
+      r.stripeSubscriptionId ||
+      r.providerSubscriptionId
+    );
+
+    const historicalStatuses = [
+      'active',
+      'past_due',
+      'grace',
+      'expired',
+      'cancelled'
+    ];
+
+    if (historicalStatuses.includes(r.status)) {
+      return true;
+    }
+
+    // An unused customer record does not consume a trial.
+    if (
+      r.status === 'none' &&
+      !hasSubscriptionIdentity
+    ) {
+      return false;
+    }
+
+    // Uncertain historical records must not grant another trial.
+    return true;
   });
+
   if (localConsumed) return { eligible: false, reason: 'local_history' };
 
   const stripeConsumed = stripeSubscriptions.some((s) => {
@@ -319,6 +452,74 @@ export function subscriptionBelongsToUser({ subscription, userId, customerId }: 
   if (subscription.metadata?.userId === userId) return true;
   const subCustomer = customerIdOf(subscription.customer);
   return !!customerId && !!subCustomer && subCustomer === customerId;
+}
+
+/**
+ * Strict ownership verification using a customer retrieved
+ * directly from Stripe, not an unverified local customer ID.
+ */
+export function verifyStripeSubscriptionOwnership({
+  subscription,
+  customer,
+  userId
+}: {
+  subscription: any;
+  customer: any;
+  userId: string;
+}): { ok: boolean; reason: string | null } {
+  const deny = (reason: string) => ({ ok: false, reason });
+
+  if (typeof userId !== 'string' || !userId.trim()) {
+    return deny('invalid_user');
+  }
+
+  if (!customer || customer.deleted) {
+    return deny('customer_unavailable');
+  }
+
+  if (
+    typeof customer.id !== 'string' ||
+    !customer.id.trim()
+  ) {
+    return deny('invalid_customer_id');
+  }
+
+  if (!customerBelongsToUser(customer, userId)) {
+    return deny('customer_ownership_unverified');
+  }
+
+  if (customer.livemode !== true) {
+    return deny('customer_environment_unverified');
+  }
+
+  if (
+    !subscription ||
+    typeof subscription.id !== 'string' ||
+    !subscription.id.trim()
+  ) {
+    return deny('invalid_subscription');
+  }
+
+  if (subscription.livemode !== true) {
+    return deny('subscription_environment_unverified');
+  }
+
+  if (customerIdOf(subscription.customer) !== customer.id) {
+    return deny('subscription_customer_mismatch');
+  }
+
+  const owner = subscription.metadata?.userId;
+
+  if (
+    owner !== undefined &&
+    owner !== null &&
+    owner !== '' &&
+    owner !== userId
+  ) {
+    return deny('subscription_owner_mismatch');
+  }
+
+  return { ok: true, reason: null };
 }
 
 /** The Stripe customer must carry this user's id in metadata. */

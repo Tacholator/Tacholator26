@@ -1,12 +1,11 @@
-import { createClientFromRequest } from 'npm:@base44/sdk@0.8.23';
+import { createClientFromRequest } from 'npm:@base44/sdk@0.8.64';
 import Stripe from 'npm:stripe@17.5.0';
 import {
   BILLING_PERIODS,
   TRIAL_DAYS,
   isSupportedBillingPeriod,
-  resolveCheckoutEligibility,
+  selectStripeCustomerRecord,
   resolveTrialEligibility,
-  isUsableCheckoutSession,
   validateProPrice,
   formatPriceLabel,
   buildCheckoutSessionParams,
@@ -14,8 +13,24 @@ import {
   buildCustomerIdempotencyKey,
   classifyStripeError
 } from '../../shared/instructorSubscription.ts';
+import {
+  collectStripeEvidence,
+  collectRevenueCatEvidence,
+  resolvePurchaseVerdict
+} from '../../shared/purchaseVerification.ts';
 
 const STRIPE_API_VERSION = '2024-11-20.acacia';
+
+/**
+ * Stripe checkout codes kept from the previous implementation so existing
+ * clients keep matching on the same values.
+ */
+const BLOCKED_CODES = {
+  existing_subscription: 'subscription_exists',
+  billing_issue: 'subscription_billing_issue',
+  pending_purchase: 'subscription_purchase_pending',
+  checkout_outstanding: 'checkout_already_open'
+};
 
 /**
  * Stores the verified customer on the instructor's own record.
@@ -23,7 +38,9 @@ const STRIPE_API_VERSION = '2024-11-20.acacia';
  * always come from the webhook, never from a checkout attempt.
  */
 async function persistCustomer({ base44, records, user, customerId, billingPeriod }) {
-  const record = records.find((r) => r.stripeCustomerId === customerId) || records[0];
+  const record = selectStripeCustomerRecord(
+    records, user.id, customerId
+  );
 
   if (record) {
     const changes = {};
@@ -39,6 +56,7 @@ async function persistCustomer({ base44, records, user, customerId, billingPerio
     userId: user.id,
     billingPeriod,
     status: 'none',
+    provider: 'stripe',
     stripeCustomerId: customerId
   });
 }
@@ -59,9 +77,13 @@ export default async function (req) {
     }
 
     // Price, customer, subscription and trial are decided here. Nothing the
-    // caller sends for those is ever used.
+    // caller sends for those is ever used, including any eligibility verdict.
     const priceId = BILLING_PERIODS[billingPeriod];
-    const stripe = new Stripe(Deno.env.get('STRIPE_SECRET_KEY'), { apiVersion: STRIPE_API_VERSION });
+    const stripe = new Stripe(Deno.env.get('STRIPE_SECRET_KEY'), {
+      apiVersion: STRIPE_API_VERSION,
+      timeout: 10000,
+      maxNetworkRetries: 1
+    });
 
     // 1. Authoritative price check, so the amount charged is the amount configured.
     let stripePrice;
@@ -88,72 +110,69 @@ export default async function (req) {
     // 2. The instructor's own records.
     const records = await base44.asServiceRole.entities.UserSubscription.filter({ userId: user.id });
 
-    // 3. Customer resolved from our record, then a metadata match on Stripe.
-    let customerId = records.find((r) => r.stripeCustomerId)?.stripeCustomerId || null;
-    if (!customerId && user.email) {
-      const existing = await stripe.customers.list({ email: user.email, limit: 10 });
-      const match = existing.data.find((c) => !c.deleted && c.metadata?.userId === user.id);
-      customerId = match?.id || null;
-    }
+    const verificationFailure = (reason: string) => {
+      console.warn('createInstructorSubscription: verification blocked', reason);
 
-    // 4. Authoritative provider state for this account.
-    const stripeSubscriptions = [];
-    let authoritative = false;
-    if (customerId) {
-      try {
-        const list = await stripe.subscriptions.list({ customer: customerId, status: 'all', limit: 20 });
-        stripeSubscriptions.push(...list.data);
-        authoritative = true;
-      } catch (error) {
-        if (error?.code !== 'resource_missing') throw error;
-        customerId = null;
-      }
-    }
-
-    // Locally tracked subscriptions that are not on this customer are still checked.
-    const trackedIds = records.map((r) => r.stripeSubscriptionId).filter(Boolean);
-    for (const id of trackedIds) {
-      if (stripeSubscriptions.some((s) => s.id === id)) continue;
-      const tracked = await stripe.subscriptions.retrieve(id).catch((error) => {
-        if (error?.code === 'resource_missing') return null;
-        throw error;
-      });
-      if (tracked) stripeSubscriptions.push(tracked);
-    }
-
-    const eligibility = resolveCheckoutEligibility({ records, stripeSubscriptions, authoritative });
-    if (eligibility.blocked) {
       return Response.json({
-        error: eligibility.message,
-        code: eligibility.code,
-        subscriptionStatus: eligibility.stripeStatus
-      }, { status: 409 });
-    }
+        error: 'We could not verify your subscription history. Please try again later or contact support.',
+        code: 'subscription_verification_unavailable'
+      }, { status: 503 });
+    };
 
-    // 5. Hand back an open session for this plan instead of creating another.
-    if (customerId) {
-      const sessions = await stripe.checkout.sessions.list({ customer: customerId, limit: 10 });
-      const reusable = sessions.data.find((s) => isUsableCheckoutSession(s, {
-        userId: user.id,
-        priceId,
-        nowMs: Date.now()
-      }));
-      if (reusable?.url) {
-        await persistCustomer({ base44, records, user, customerId, billingPeriod });
-        return Response.json({
-          url: reusable.url,
-          reused: true,
-          trialDays: reusable.subscription_data?.trial_period_days ?? null,
-          price
-        });
+    // 3. Both providers are read before any purchase is allowed.
+    const now = new Date();
+
+    const [stripeEvidence, revenuecat] = await Promise.all([
+      collectStripeEvidence({ stripe, user, records }),
+      collectRevenueCatEvidence({ user, now })
+    ]);
+
+    const verdict = resolvePurchaseVerdict({
+      target: 'stripe',
+      requestedBillingPeriod: billingPeriod,
+      userId: user.id,
+      stripe: stripeEvidence,
+      revenuecat,
+      records,
+      now
+    });
+
+    if (!verdict.eligible) {
+      if (verdict.reason === 'verification_unavailable') {
+        return verificationFailure(verdict.message);
       }
+
+      const code = verdict.openCheckouts > 1
+        ? 'multiple_open_checkouts'
+        : (BLOCKED_CODES[verdict.reason] || 'subscription_not_eligible');
+
+      return Response.json({ error: verdict.message, code }, { status: 409 });
     }
 
-    // 6. Trial eligibility from history only, never from the request.
-    const trial = resolveTrialEligibility({ records, stripeSubscriptions });
+    // 4. A verified checkout for this exact plan is handed back, never duplicated.
+    if (verdict.action === 'resume_checkout' && verdict.resumeCheckout?.url && verdict.stripeCustomerId) {
+      await persistCustomer({
+        base44, records, user, customerId: verdict.stripeCustomerId, billingPeriod
+      });
+
+      return Response.json({
+        url: verdict.resumeCheckout.url,
+        reused: true,
+        trialDays: null,
+        price
+      });
+    }
+
+    // 5. Trial eligibility from history only, never from the request.
+    let customerId = verdict.stripeCustomerId;
+
+    const trial = resolveTrialEligibility({
+      records,
+      stripeSubscriptions: stripeEvidence.subscriptions
+    });
     const trialDays = trial.eligible ? TRIAL_DAYS : 0;
 
-    // 7. Customer creation, idempotent per instructor.
+    // 6. Customer creation, idempotent per instructor.
     if (!customerId) {
       const customer = await stripe.customers.create({
         email: user.email,
@@ -163,7 +182,7 @@ export default async function (req) {
       customerId = customer.id;
     }
 
-    // 8. Checkout session, idempotent per instructor, price and window.
+    // 7. Checkout session, idempotent per instructor, price and window.
     const baseUrl = Deno.env.get('PUBLIC_APP_BASE_URL') || 'http://localhost:5173';
     const params = buildCheckoutSessionParams({
       customerId,

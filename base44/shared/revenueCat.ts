@@ -193,12 +193,16 @@ export function resolvePlan(
   const identifier = storeIdentifier.trim();
   const normalized = normalizeStore(store);
   if (normalized === 'app_store') {
-    const plan = APPLE_PRODUCTS[identifier];
+    const plan = Object.prototype.hasOwnProperty.call(
+      APPLE_PRODUCTS, identifier
+    ) ? APPLE_PRODUCTS[identifier] : undefined;
     return plan ? { provider: 'apple', billingPeriod: plan.billingPeriod } : null;
   }
   if (normalized === 'play_store') {
     if (!GOOGLE_PLAY_ENABLED) return null;
-    const plan = GOOGLE_PRODUCTS[identifier];
+    const plan = Object.prototype.hasOwnProperty.call(
+      GOOGLE_PRODUCTS, identifier
+    ) ? GOOGLE_PRODUCTS[identifier] : undefined;
     return plan ? { provider: 'google', billingPeriod: plan.billingPeriod } : null;
   }
   return null;
@@ -243,7 +247,10 @@ export function mapProviderStatus(
 ): { providerStatus: string; status: LocalStatus } {
   const key = typeof rawStatus === 'string' ? rawStatus.trim().toLowerCase() : '';
   const table = provider === 'apple' ? APPLE_STATUS : GOOGLE_STATUS;
-  const mapped = key ? table[key] : undefined;
+  const mapped = key &&
+    Object.prototype.hasOwnProperty.call(table, key)
+      ? table[key]
+      : undefined;
   if (mapped) return { ...mapped };
   return { providerStatus: key || 'unknown', status: 'none' };
 }
@@ -353,6 +360,93 @@ export function normalizeSubscription(raw: any): VerifiedSubscription | null {
 /* Read-only API client                                                        */
 /* -------------------------------------------------------------------------- */
 
+export type SubscriptionClassification =
+  | {
+      kind: 'accepted';
+      subscription: VerifiedSubscription;
+    }
+  | {
+      kind: 'excluded';
+      reason: 'different_environment';
+    }
+  | {
+      kind: 'rejected';
+      reason:
+        | 'invalid_record'
+        | 'unknown_environment'
+        | 'missing_product'
+        | 'unsupported_store'
+        | 'google_play_disabled'
+        | 'unknown_product'
+        | 'missing_subscription_identity'
+        | 'normalization_failed';
+    };
+
+/**
+ * Distinguishes intentionally excluded records from records
+ * that cannot be reliably attributed to a supported subscription.
+ */
+export function classifySubscription(
+  raw: any,
+  environment: RcEnvironment
+): SubscriptionClassification {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { kind: 'rejected', reason: 'invalid_record' };
+  }
+
+  const rawEnvironment = text(raw.environment)?.toLowerCase();
+
+  if (rawEnvironment !== 'production' && rawEnvironment !== 'sandbox') {
+    return { kind: 'rejected', reason: 'unknown_environment' };
+  }
+
+  if (rawEnvironment !== environment) {
+    return { kind: 'excluded', reason: 'different_environment' };
+  }
+
+  const productId =
+    text(raw?.product?.store_identifier) ?? text(raw.product_id);
+
+  if (!productId) {
+    return { kind: 'rejected', reason: 'missing_product' };
+  }
+
+  const store = normalizeStore(raw.store ?? raw.store_id);
+
+  if (store !== 'app_store' && store !== 'play_store') {
+    return { kind: 'rejected', reason: 'unsupported_store' };
+  }
+
+  if (store === 'play_store' && !GOOGLE_PLAY_ENABLED) {
+    return { kind: 'rejected', reason: 'google_play_disabled' };
+  }
+
+  const products =
+    store === 'app_store' ? APPLE_PRODUCTS : GOOGLE_PRODUCTS;
+
+  if (!Object.prototype.hasOwnProperty.call(products, productId)) {
+    return { kind: 'rejected', reason: 'unknown_product' };
+  }
+
+  const subscriptionId =
+    text(raw.store_subscription_identifier) ?? text(raw.id);
+
+  if (!subscriptionId) {
+    return {
+      kind: 'rejected',
+      reason: 'missing_subscription_identity'
+    };
+  }
+
+  const subscription = normalizeSubscription(raw);
+
+  if (!subscription) {
+    return { kind: 'rejected', reason: 'normalization_failed' };
+  }
+
+  return { kind: 'accepted', subscription };
+}
+
 export interface VerificationResult {
   ok: boolean;
   status: number;
@@ -366,12 +460,118 @@ export interface VerificationResult {
  * the requested environment. A 404 means RevenueCat has no such customer, which
  * is a valid empty result rather than a failure.
  */
+export interface RevenueCatPurchaseEligibility {
+  eligible: boolean;
+  reason: string;
+}
+
+/**
+ * Purchase eligibility is deliberately stricter than access eligibility.
+ * A denied entitlement does not necessarily mean a new purchase is safe.
+ *
+ * This helper evaluates RevenueCat only. Stripe and outstanding checkout
+ * attempts must be checked separately before authorizing a purchase.
+ */
+export function resolveRevenueCatPurchaseEligibility(
+  verification: VerificationResult,
+  now: Date = new Date()
+): RevenueCatPurchaseEligibility {
+  const deny = (reason: string): RevenueCatPurchaseEligibility => ({
+    eligible: false,
+    reason
+  });
+
+  const nowMs = now.getTime();
+
+  if (!Number.isFinite(nowMs)) {
+    return deny('invalid_verification_time');
+  }
+
+  if (!verification || verification.ok !== true) {
+    return deny('revenuecat_verification_unavailable');
+  }
+
+  // A generic 404 has not yet been established as authoritative
+  // evidence that the customer has no subscription.
+  if (verification.status !== 200) {
+    return deny('revenuecat_unconfirmed_response');
+  }
+
+  if (verification.rejected !== 0) {
+    return deny('revenuecat_incomplete_verification');
+  }
+
+  if (!Array.isArray(verification.subscriptions)) {
+    return deny('revenuecat_invalid_subscriptions');
+  }
+
+  for (const subscription of verification.subscriptions) {
+    if (!subscription || typeof subscription !== 'object') {
+      return deny('revenuecat_invalid_subscription');
+    }
+
+    if (
+      subscription.provider !== 'apple' &&
+      subscription.provider !== 'google'
+    ) {
+      return deny('revenuecat_unknown_provider');
+    }
+
+    const status = subscription.providerStatus;
+
+    switch (status) {
+      case 'active':
+      case 'trialing':
+      case 'billing_grace_period':
+      case 'in_grace_period':
+      case 'billing_retry':
+      case 'on_hold':
+      case 'pending':
+      case 'paused':
+        return deny('revenuecat_existing_subscription');
+
+      case 'canceled': {
+        const end = subscription.entitlementEndAt ??
+          subscription.currentPeriodEndAt;
+
+        const endMs = typeof end === 'string'
+          ? Date.parse(end)
+          : NaN;
+
+        if (!Number.isFinite(endMs)) {
+          return deny('revenuecat_invalid_period_end');
+        }
+
+        if (endMs > nowMs) {
+          return deny('revenuecat_remaining_paid_period');
+        }
+
+        break;
+      }
+
+      case 'expired':
+      case 'revoked':
+      case 'pending_purchase_canceled':
+        break;
+
+      default:
+        return deny('revenuecat_unknown_subscription_status');
+    }
+  }
+
+  return {
+    eligible: true,
+    reason: 'revenuecat_no_blocking_subscription'
+  };
+}
+
 export async function verifyUserSubscriptions(options: {
   apiKey: string;
   userId: string;
   environment: RcEnvironment;
   projectId?: string;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
 }): Promise<VerificationResult> {
   const { apiKey, userId, environment } = options;
   const projectId = options.projectId ?? RC_PROJECT_ID;
@@ -382,38 +582,166 @@ export async function verifyUserSubscriptions(options: {
 
   const url = `${RC_API_BASE}/projects/${encodeURIComponent(projectId)}/customers/${encodeURIComponent(userId)}/subscriptions?limit=50`;
 
-  let response: Response;
-  try {
-    response = await doFetch(url, {
-      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' }
-    });
-  } catch {
-    return { ok: false, status: 0, error: 'revenuecat_unreachable', subscriptions: [], rejected: 0 };
+  const initialUrl = new URL(url);
+  const visited = new Set<string>();
+  const MAX_PAGES = 20;
+  const timeoutMs = options.timeoutMs ?? 15000;
+
+  if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 60000) {
+    return {
+      ok: false,
+      status: 0,
+      error: 'revenuecat_invalid_timeout',
+      subscriptions: [],
+      rejected: 0
+    };
   }
 
-  if (response.status === 404) return { ok: true, status: 404, subscriptions: [], rejected: 0 };
-  if (!response.ok) {
-    return { ok: false, status: response.status, error: 'revenuecat_api_error', subscriptions: [], rejected: 0 };
-  }
+  const signal = AbortSignal.timeout(timeoutMs);
 
-  let body: any = null;
-  try {
-    body = await response.json();
-  } catch {
-    return { ok: false, status: response.status, error: 'revenuecat_invalid_json', subscriptions: [], rejected: 0 };
-  }
+  const subscriptions: VerifiedSubscription[] = [];
+  let rejected = 0;
+  let pageCount = 0;
+  let lastStatus = 200;
+  let nextUrl: string | null = initialUrl.href;
 
-  const items = Array.isArray(body?.items) ? body.items : [];
-  const normalized = items.map(normalizeSubscription);
-  const subscriptions = normalized.filter(
-    (item): item is VerifiedSubscription => !!item && item.environment === environment
-  );
+  const failure = (status: number, error: string): VerificationResult => ({
+    ok: false,
+    status,
+    error,
+    subscriptions: [],
+    rejected: 0
+  });
+
+  while (nextUrl !== null) {
+    if (signal.aborted) {
+      return failure(0, 'revenuecat_timeout');
+    }
+
+    if (pageCount >= MAX_PAGES) {
+      return failure(0, 'revenuecat_page_limit');
+    }
+
+    if (visited.has(nextUrl)) {
+      return failure(0, 'revenuecat_pagination_loop');
+    }
+
+    visited.add(nextUrl);
+    pageCount++;
+
+    let response: Response;
+
+    try {
+      response = await doFetch(nextUrl, {
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          Accept: 'application/json'
+        },
+        redirect: 'error',
+        signal
+      });
+    } catch {
+      return failure(
+        0,
+        signal.aborted
+          ? 'revenuecat_timeout'
+          : 'revenuecat_unreachable'
+      );
+    }
+
+    if (signal.aborted) {
+      return failure(0, 'revenuecat_timeout');
+    }
+
+    lastStatus = response.status;
+
+    if (response.status === 404 && pageCount === 1) {
+      return {
+        ok: true,
+        status: 404,
+        subscriptions: [],
+        rejected: 0
+      };
+    }
+
+    if (!response.ok) {
+      return failure(response.status, 'revenuecat_api_error');
+    }
+
+    let body: any;
+
+    try {
+      body = await response.json();
+    } catch {
+      return failure(
+        response.status,
+        signal.aborted
+          ? 'revenuecat_timeout'
+          : 'revenuecat_invalid_json'
+      );
+    }
+
+    if (signal.aborted) {
+      return failure(0, 'revenuecat_timeout');
+    }
+
+    if (!body || !Array.isArray(body.items)) {
+      return failure(response.status, 'revenuecat_invalid_response');
+    }
+
+    for (const raw of body.items) {
+      const classification = classifySubscription(raw, environment);
+
+      if (classification.kind === 'rejected') {
+        rejected++;
+        continue;
+      }
+
+      if (classification.kind === 'excluded') {
+        continue;
+      }
+
+      subscriptions.push(classification.subscription);
+    }
+
+    const nextPage = body.next_page;
+
+    if (nextPage === null || nextPage === undefined) {
+      nextUrl = null;
+      continue;
+    }
+
+    if (typeof nextPage !== 'string' || !nextPage.trim()) {
+      return failure(response.status, 'revenuecat_invalid_pagination');
+    }
+
+    let candidate: URL;
+
+    try {
+      candidate = new URL(nextPage, initialUrl);
+    } catch {
+      return failure(response.status, 'revenuecat_invalid_pagination');
+    }
+
+    if (
+      candidate.protocol !== 'https:' ||
+      candidate.origin !== initialUrl.origin ||
+      candidate.pathname !== initialUrl.pathname ||
+      candidate.username ||
+      candidate.password ||
+      candidate.hash
+    ) {
+      return failure(response.status, 'revenuecat_unsafe_pagination');
+    }
+
+    nextUrl = candidate.href;
+  }
 
   return {
     ok: true,
-    status: response.status,
+    status: lastStatus,
     subscriptions,
-    rejected: normalized.filter((item) => item === null).length
+    rejected
   };
 }
 

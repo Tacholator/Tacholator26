@@ -156,8 +156,7 @@ const ACCESS_BY_PROVIDER: Record<Provider, Record<string, 'grant' | 'deny'>> = {
     paused: 'deny',
     expired: 'deny',
     pending: 'deny',
-    pending_purchase_canceled: 'deny',
-    canceled: 'deny'
+    pending_purchase_canceled: 'deny'
   }
 };
 

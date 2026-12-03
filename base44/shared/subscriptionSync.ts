@@ -47,7 +47,9 @@ const STATUS_MAP: Record<string, LocalSubscriptionStatus> = {
 
 export function mapSubscriptionStatus(status: unknown): LocalSubscriptionStatus | null {
   if (typeof status !== 'string') return null;
-  return STATUS_MAP[status] ?? null;
+  return Object.prototype.hasOwnProperty.call(STATUS_MAP, status)
+    ? STATUS_MAP[status]
+    : null;
 }
 
 /** Validates a Unix seconds timestamp before converting it to ISO. */
@@ -302,4 +304,131 @@ export function resolveInvoicePeriodEnd(invoice: any): string | null {
   const fromLine = toIsoFromUnix(invoice?.lines?.data?.[0]?.period?.end);
   if (fromLine) return fromLine;
   return toIsoFromUnix(invoice?.period_end);
+}
+
+/**
+ * Match Stripe subscription records without crossing provider,
+ * environment, customer or account boundaries.
+ */
+export function matchStripeSubscriptionRecord({
+  records,
+  subscriptionId,
+  customerId,
+  userId,
+  environment
+}: {
+  records: any[];
+  subscriptionId: string;
+  customerId: string;
+  userId?: string | null;
+  environment: 'production' | 'sandbox';
+}): {
+  ok: boolean;
+  record: any | null;
+  reason: string | null;
+} {
+  const deny = (reason: string) => ({
+    ok: false,
+    record: null,
+    reason
+  });
+
+  const validId = (value: unknown): boolean =>
+    typeof value === 'string' && value.trim().length > 0;
+
+  if (
+    !Array.isArray(records) ||
+    !validId(subscriptionId) ||
+    !validId(customerId)
+  ) {
+    return deny('invalid_matching_input');
+  }
+
+  if (
+    environment !== 'production' &&
+    environment !== 'sandbox'
+  ) {
+    return deny('invalid_environment');
+  }
+
+  if (
+    userId !== undefined &&
+    userId !== null &&
+    !validId(userId)
+  ) {
+    return deny('invalid_user');
+  }
+
+  if (records.length > 1) {
+    return deny('duplicate_subscription_records');
+  }
+
+  if (records.length === 0) {
+    return {
+      ok: true,
+      record: null,
+      reason: null
+    };
+  }
+
+  const record = records[0];
+
+  if (
+    !record ||
+    !validId(record.id) ||
+    !validId(record.userId)
+  ) {
+    return deny('invalid_subscription_record');
+  }
+
+  if (record.stripeSubscriptionId !== subscriptionId) {
+    return deny('subscription_id_mismatch');
+  }
+
+  if (
+    record.provider !== 'stripe' &&
+    record.provider !== undefined &&
+    record.provider !== null
+  ) {
+    return deny('provider_mismatch');
+  }
+
+  if (
+    record.providerSubscriptionId &&
+    record.providerSubscriptionId !== subscriptionId
+  ) {
+    return deny('provider_subscription_mismatch');
+  }
+
+  const storedEnvironment =
+    record.environment === 'live'
+      ? 'production'
+      : record.environment === 'test'
+        ? 'sandbox'
+        : record.environment;
+
+  if (
+    storedEnvironment === undefined ||
+    storedEnvironment === null
+  ) {
+    if (environment !== 'production') {
+      return deny('legacy_environment_unverified');
+    }
+  } else if (storedEnvironment !== environment) {
+    return deny('environment_mismatch');
+  }
+
+  if (userId && record.userId !== userId) {
+    return deny('user_mismatch');
+  }
+
+  if (record.stripeCustomerId !== customerId) {
+    return deny('customer_mismatch');
+  }
+
+  return {
+    ok: true,
+    record,
+    reason: null
+  };
 }
