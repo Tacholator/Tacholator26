@@ -74,6 +74,18 @@ button:focus-visible {
 
 
 
+/* Floating bottom navigation geometry — one source of truth for both the bar
+   position and the content padding beneath it, so the two can never disagree.
+   The safe-area inset is applied exactly once, here, and capped so a webview
+   that already insets itself (or reports an oversized inset) can never push the
+   bar unnecessarily high. */
+:root {
+  --bottom-nav-height: 4rem;
+  --bottom-nav-gap: 6px;
+  --bottom-nav-offset: min(calc(env(safe-area-inset-bottom, 0px) + var(--bottom-nav-gap)), 44px);
+  --bottom-nav-space: calc(var(--bottom-nav-height) + var(--bottom-nav-offset) + 1rem);
+}
+
 @layer base {
   :root {
     --background: 0 0% 100%;
@@ -199,9 +211,15 @@ button:focus-visible {
   height: calc(4rem + env(safe-area-inset-bottom));
 }
 
-/* For page bottom padding that accounts for bottom nav + safe area */
+/* Page bottom padding that clears the floating bottom nav (mobile only —
+   the desktop sidebar layout has no bottom bar, so no trailing blank space) */
 .pb-nav-safe {
-  padding-bottom: calc(6rem + env(safe-area-inset-bottom));
+  padding-bottom: var(--bottom-nav-space);
+}
+@media (min-width: 1024px) {
+  .pb-nav-safe {
+    padding-bottom: 0;
+  }
 }
 
 /* Mobile header offset — only applies below lg breakpoint */

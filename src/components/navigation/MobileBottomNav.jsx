@@ -2,6 +2,7 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useLocation } from 'react-router-dom';
 import { createPageUrl } from '@/utils';
+import useKeyboardOpen from '@/hooks/useKeyboardOpen';
 import { useQuery } from '@tanstack/react-query';
 import { base44 } from '@/api/base44Client';
 import {
@@ -87,6 +88,8 @@ export default function MobileBottomNav({ userId, currentPageName, isInstructor 
     enabled: !!userId && !isInstructor
   });
   
+  const keyboardOpen = useKeyboardOpen();
+
   const pupilStatus = pupilProfile?.status || 'Active';
   
   // For OnHold/Stopped pupils, only show booking. Passed pupils get full nav.
@@ -102,8 +105,17 @@ export default function MobileBottomNav({ userId, currentPageName, isInstructor 
   // scrolling containers) can drag the bar with the content while scrolling
   return createPortal(
     <div
-      className="lg:hidden fixed inset-x-0 bottom-0 z-50 px-3"
-      style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 0.5rem)' }}
+      className="lg:hidden fixed inset-x-0 bottom-0 z-50"
+      style={{
+        // Safe-area inset is applied once, in --bottom-nav-offset (see index.css),
+        // with a minimal 6px visual gap and a sane ceiling.
+        paddingBottom: 'var(--bottom-nav-offset)',
+        paddingLeft: 'calc(0.75rem + env(safe-area-inset-left, 0px))',
+        paddingRight: 'calc(0.75rem + env(safe-area-inset-right, 0px))',
+        // Hidden while typing so it never covers form fields above the keyboard
+        visibility: keyboardOpen ? 'hidden' : 'visible',
+        pointerEvents: keyboardOpen ? 'none' : 'auto'
+      }}
     >
       <div className="flex items-center justify-around h-16 bg-white rounded-[1.75rem] shadow-xl border border-slate-200/80 px-2">
         {navItems.map((item) => {
