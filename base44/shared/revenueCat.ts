@@ -790,16 +790,21 @@ export function buildSubscriptionRecord(
 }
 
 /**
- * Decides whether an event may overwrite a stored record. Verification always
- * reads current provider state, so an older or repeated event is skipped rather
- * than allowed to move the stored marker backwards.
+ * Decides whether a verified write may overwrite a stored record. Verification
+ * always reads current provider state, so an older or repeated event is skipped
+ * rather than allowed to move the stored marker backwards. A write without an
+ * event (the on-demand refresh) is ordered by the time its verification began.
  *
  * This is idempotent per record, not an atomic transaction: two concurrent
  * deliveries of different events for one subscription can both pass this check.
  */
 export function shouldApplyEvent(
-  incoming: { eventAtMs: number | null; eventId: string | null },
-  existing: { providerEventId?: string | null; providerEventAt?: string | null } | null
+  incoming: { eventAtMs: number | null; eventId: string | null; verifiedAt?: string | null },
+  existing: {
+    providerEventId?: string | null;
+    providerEventAt?: string | null;
+    lastVerifiedAt?: string | null;
+  } | null
 ): { apply: boolean; reason: string } {
   if (!existing) return { apply: true, reason: 'new_record' };
 
@@ -810,6 +815,15 @@ export function shouldApplyEvent(
   const existingAt = existing.providerEventAt ? Date.parse(existing.providerEventAt) : NaN;
   if (incoming.eventAtMs !== null && Number.isFinite(existingAt) && incoming.eventAtMs < existingAt) {
     return { apply: false, reason: 'stale_event' };
+  }
+
+  // A verification that began before the stored one finished carries older
+  // information even when it arrives later, so a slow refresh cannot overwrite a
+  // webhook that has already written newer provider state.
+  const verifiedAt = incoming.verifiedAt ? Date.parse(incoming.verifiedAt) : NaN;
+  const storedVerifiedAt = existing.lastVerifiedAt ? Date.parse(existing.lastVerifiedAt) : NaN;
+  if (Number.isFinite(verifiedAt) && Number.isFinite(storedVerifiedAt) && verifiedAt < storedVerifiedAt) {
+    return { apply: false, reason: 'stale_verification' };
   }
 
   return { apply: true, reason: 'apply' };

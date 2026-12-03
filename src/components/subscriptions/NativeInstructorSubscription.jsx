@@ -141,25 +141,53 @@ export default function NativeInstructorSubscription() {
 
   const selectedPrice = selectedPlan === 'monthly' ? monthlyPlan : annualPlan;
 
+  // Asks the server to verify with Revenue directly, so a purchase confirms
+  // without waiting for a webhook. A failure returns nothing and only falls back
+  // to the stored verdict; it never grants access by itself.
+  const requestAuthoritativeRefresh = useCallback(async () => {
+    try {
+      const response = await base44.functions.invoke('refreshInstructorEntitlement', {});
+      return response?.data ?? null;
+    } catch {
+      return null;
+    }
+  }, []);
+
   const confirmWithBackend = useCallback(async (source) => {
     const accountAtStart = accountRef.current;
     setBusy('verify');
     setConfirmationPending(false);
 
+    const accountChanged = () => {
+      setNotice({
+        tone: 'error',
+        title: 'Account changed',
+        text: 'Your account changed before the purchase could be confirmed. Please sign in again to check your subscription.'
+      });
+    };
+
     try {
       for (let attempt = 0; attempt < 5; attempt += 1) {
         if (accountRef.current !== accountAtStart) {
-          setNotice({
-            tone: 'error',
-            title: 'Account changed',
-            text: 'Your account changed before the purchase could be confirmed. Please sign in again to check your subscription.'
-          });
+          accountChanged();
           return;
         }
 
-        const entitlement = await refetch();
+        // The first attempt has the server verify with RevenueCat directly, so a
+        // purchase confirms without waiting for a webhook. Later attempts read
+        // the stored state, which the webhook also writes.
+        const verified = attempt === 0 ? await requestAuthoritativeRefresh() : null;
+
+        if (accountRef.current !== accountAtStart) {
+          accountChanged();
+          return;
+        }
+
+        const entitlement = verified ?? (await refetch());
 
         if (entitlement?.state === 'valid') {
+          // Align the screen with the state the server has just verified.
+          if (verified) await refetch();
           setBlocked(null);
           setNotice({
             tone: 'success',
@@ -178,12 +206,12 @@ export default function NativeInstructorSubscription() {
       setNotice({
         tone: 'info',
         title: 'Confirming your subscription',
-        text: 'The store accepted the payment. We are waiting for it to confirm the subscription, which can take a minute. You can check again below without paying twice.'
+        text: 'Your purchase is being confirmed. You do not need to purchase again.'
       });
     } finally {
       setBusy(null);
     }
-  }, [refetch]);
+  }, [refetch, requestAuthoritativeRefresh]);
 
   const handlePurchase = async () => {
     if (busy || !purchasesEnabled) return;
@@ -346,7 +374,8 @@ export default function NativeInstructorSubscription() {
         {confirmationPending && (
           <div className="mb-5 flex flex-wrap items-center gap-3 rounded-xl border border-[#F7B602]/40 bg-[#F7B602]/10 p-4">
             <p className="flex-1 text-sm text-[#071739]">
-              Your payment is not confirmed yet. Checking again will not charge you twice.
+              Your purchase is being confirmed. You do not need to purchase again.
+              Checking the status will not charge you twice.
             </p>
             <Button
               onClick={handleRetryVerification}
@@ -355,7 +384,7 @@ export default function NativeInstructorSubscription() {
             >
               {busy === 'verify'
                 ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Checking…</>
-                : <><RefreshCw className="mr-2 h-4 w-4" />Check again</>}
+                : <><RefreshCw className="mr-2 h-4 w-4" />Check Subscription Status</>}
             </Button>
           </div>
         )}

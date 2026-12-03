@@ -7,11 +7,10 @@ import {
   environmentOf,
   isSupportedEvent,
   verifyUserSubscriptions,
-  buildSubscriptionRecord,
-  shouldApplyEvent,
   isBase44UserId,
   RC_PROJECT_ID
 } from '../../shared/revenueCat.ts';
+import { syncVerifiedSubscriptions } from '../../shared/subscriptionPersistence.ts';
 
 /**
  * RevenueCat V2 webhook.
@@ -97,35 +96,13 @@ export default async function (req) {
   const eventAtMs = eventTimestampMs(event);
   const recordMeta = { verifiedAt: new Date().toISOString(), eventId, eventAtMs };
 
-  let written = 0;
-  let skipped = 0;
-
-  for (const subscription of verified.subscriptions) {
-    // Identity of a stored record: one row per provider subscription per
-    // environment, so sandbox state can never overwrite production state.
-    const existing = await base44.asServiceRole.entities.UserSubscription.filter({
-      userId: identity.userId,
-      provider: subscription.provider,
-      providerSubscriptionId: subscription.providerSubscriptionId,
-      environment: subscription.environment
-    });
-
-    const current = Array.isArray(existing) && existing.length ? existing[0] : null;
-    const decision = shouldApplyEvent({ eventAtMs, eventId }, current);
-    if (!decision.apply) {
-      skipped++;
-      continue;
-    }
-
-    const record = buildSubscriptionRecord(identity.userId, subscription, recordMeta);
-
-    if (current) {
-      await base44.asServiceRole.entities.UserSubscription.update(current.id, record);
-    } else {
-      await base44.asServiceRole.entities.UserSubscription.create(record);
-    }
-    written++;
-  }
+  // The webhook and the on-demand refresh share one write path, so both apply
+  // the same identity, ordering and duplicate rules.
+  const sync = await syncVerifiedSubscriptions(base44, {
+    userId: identity.userId,
+    subscriptions: verified.subscriptions,
+    meta: recordMeta
+  });
 
   // A transfer moves the subscription to the destination above. The previous
   // holder is not revoked here: their stored record already ends at its verified
@@ -138,8 +115,9 @@ export default async function (req) {
     event: type,
     environment,
     verified: verified.subscriptions.length,
-    written,
-    skipped,
+    written: sync.written,
+    skipped: sync.skipped,
+    collapsed: sync.collapsed,
     transferSources: transferSources.length
   });
 }

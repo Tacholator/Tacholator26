@@ -444,6 +444,22 @@ function createRevenueCatFetch(timeoutMs: number, diagnostics: { error: string |
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
+    // The reader owns one overall verification deadline and passes it in as the
+    // request signal. Forwarding it makes that the real budget: whichever fires
+    // first, the overall deadline or this request's own guard, aborts the
+    // request, instead of every page getting a fresh allowance.
+    const deadline: AbortSignal | undefined = init?.signal;
+    const abortOnDeadline = () => controller.abort();
+
+    if (deadline?.aborted) {
+      clearTimeout(timer);
+      throw new Error('verification_deadline_exceeded');
+    }
+
+    if (deadline && typeof (deadline as any).addEventListener === 'function') {
+      deadline.addEventListener('abort', abortOnDeadline);
+    }
+
     try {
       const response = await fetch(url, {
         headers: init?.headers,
@@ -458,11 +474,16 @@ function createRevenueCatFetch(timeoutMs: number, diagnostics: { error: string |
       return response;
     } catch (error) {
       if (!diagnostics.error) {
-        diagnostics.error = String((error as any)?.message || error);
+        diagnostics.error = deadline?.aborted
+          ? 'verification_deadline_exceeded'
+          : String((error as any)?.message || error);
       }
       throw error;
     } finally {
       clearTimeout(timer);
+      if (deadline && typeof (deadline as any).removeEventListener === 'function') {
+        deadline.removeEventListener('abort', abortOnDeadline);
+      }
     }
   };
 }
