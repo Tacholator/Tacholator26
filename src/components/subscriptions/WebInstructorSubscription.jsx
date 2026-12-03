@@ -108,6 +108,7 @@ export default function WebInstructorSubscription() {
   // instructor's verified subscription history.
   const {
     data: eligibility,
+    isLoading: isEligibilityLoading,
     isError: isEligibilityError,
     refetch: refetchEligibility
   } = useQuery({
@@ -408,7 +409,7 @@ export default function WebInstructorSubscription() {
         )}
 
         {/* Verification unavailable */}
-        {!hasValidSub && isEligibilityError && (
+        {!hasValidSub && !confirming && isEligibilityError && (
           <div className="mb-6 bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-start gap-3">
             <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
             <div className="flex-1">
@@ -428,7 +429,7 @@ export default function WebInstructorSubscription() {
         )}
 
         {/* An existing subscription or checkout blocks a new purchase */}
-        {!hasValidSub && purchaseBlocked && (
+        {!hasValidSub && !confirming && purchaseBlocked && (
           <div className="mb-6 bg-slate-100 border border-slate-200 rounded-xl p-4 flex items-start gap-3">
             <Shield className="w-5 h-5 text-[#071739] shrink-0 mt-0.5" />
             <div className="flex-1">
@@ -609,7 +610,11 @@ export default function WebInstructorSubscription() {
                     </Button>
                   ) : !hasValidSub ? (
                     <Button disabled className="w-full mt-2 bg-slate-100 text-slate-400 cursor-not-allowed">
-                      {isUnavailable ? 'Verification unavailable' : 'Not available right now'}
+                      {isEligibilityError
+                        ? 'Verification unavailable'
+                        : isEligibilityLoading || !eligibility
+                          ? 'Checking availability…'
+                          : 'Not available right now'}
                     </Button>
                   ) : null}
                 </CardContent>
