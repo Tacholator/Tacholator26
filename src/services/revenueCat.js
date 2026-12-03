@@ -1,33 +1,18 @@
-import { getNativePlatform } from '@/lib/platform';
-
-/**
- * Native subscription service.
- *
- * The store SDK is reached through the Capacitor runtime bridge that a native
- * build injects, so this module carries no build-time dependency on a Capacitor
- * or RevenueCat package: the web bundle compiles and runs untouched, and every
- * call below simply reports the store as unavailable when no bridge is present.
- *
- * Three rules hold throughout:
- *  - every operation is tied to one authenticated account, and a session change
- *    invalidates any operation that was already in flight;
- *  - one store transaction at a time, and never during account deletion;
- *  - nothing here decides access. It reports what the store said; the server
- *    entitlement resolver is the only authority on entitlement.
- */
+import { Capacitor } from '@capacitor/core';
 
 export const isRevenueCatEnabled = () =>
     import.meta.env.VITE_REVENUECAT_ENABLED === 'true';
 
 export const isNativeSubscriptionPlatform = () =>
-    getNativePlatform() !== null;
+    Capacitor.isNativePlatform() &&
+    ['ios', 'android'].includes(Capacitor.getPlatform());
 
 export const getRevenueCatApiKey = () => {
     if (!isRevenueCatEnabled() || !isNativeSubscriptionPlatform()) {
         return null;
     }
 
-    const platform = getNativePlatform();
+    const platform = Capacitor.getPlatform();
 
     if (platform === 'ios') {
         const key = import.meta.env.VITE_REVENUECAT_IOS_API_KEY;
@@ -44,26 +29,6 @@ export const getRevenueCatApiKey = () => {
 
 export const isRevenueCatAvailable = () =>
     Boolean(getRevenueCatApiKey());
-
-const getPurchasesPlugin = () => {
-    if (typeof window === 'undefined') return null;
-    const plugin = window.Capacitor?.Plugins?.Purchases;
-    return plugin && typeof plugin === 'object' ? plugin : null;
-};
-
-/** Whether the native store bridge is present at all, independent of config. */
-export const isRevenueCatSdkAvailable = () =>
-    getPurchasesPlugin() !== null;
-
-const requirePurchases = () => {
-    const purchases = getPurchasesPlugin();
-
-    if (!purchases) {
-        throw new Error('RevenueCat SDK is unavailable');
-    }
-
-    return purchases;
-};
 
 let operationQueue = Promise.resolve();
 
@@ -95,7 +60,9 @@ export const initializeRevenueCat = (userId) => {
             throw new Error('Authenticated user identity mismatch');
         }
 
-        const Purchases = requirePurchases();
+        const { Purchases } = await import(
+            '@revenuecat/purchases-capacitor'
+        );
 
         assertRevenueCatSession(session);
 
@@ -199,7 +166,9 @@ const runRevenueCatOperation = (task) => {
 
         assertRevenueCatSession(session);
 
-        const Purchases = requirePurchases();
+        const { Purchases } = await import(
+            '@revenuecat/purchases-capacitor'
+        );
 
         assertRevenueCatSession(session);
 
@@ -288,34 +257,18 @@ const instructorProPackageIds = new Set([
     '$rc_annual'
 ]);
 
-const allowedProductsForPlatform = () => {
-    // Google Play stays closed until its products exist, so only the App Store
-    // identifiers are ever accepted.
-    if (getNativePlatform() !== 'ios') return {};
-
-    return {
-        '$rc_monthly': 'com.tacholator.app.instructorpro.monthly',
-        '$rc_annual': 'com.tacholator.app.instructorpro.yearly'
-    };
-};
-
-/** Thrown when the backend refuses a purchase. Carries the verdict for the UI. */
+/**
+ * Thrown before the store is contacted when the backend verdict refuses a
+ * purchase. The verdict is carried so the screen can offer the correct action.
+ */
 export class PurchaseBlockedError extends Error {
     constructor(verdict) {
-        super(verdict?.message || 'This purchase is not available right now.');
+        super(verdict?.message || 'This purchase cannot be started');
         this.name = 'PurchaseBlockedError';
-        this.verdict = verdict || null;
+        this.verdict = verdict;
     }
 }
 
-/**
- * Starts one Instructor Pro purchase.
- *
- * `preflight` runs inside the transaction lock, after the package and its store
- * product have been verified and immediately before the store is invoked. It is
- * where the caller performs its fresh backend eligibility check, so a purchase
- * can never start from a cached verdict and two purchases can never overlap.
- */
 export const purchaseInstructorPro = async (packageId, { preflight } = {}) => {
     if (!instructorProPackageIds.has(packageId)) {
         throw new Error('Invalid Instructor Pro package');
@@ -340,7 +293,12 @@ export const purchaseInstructorPro = async (packageId, { preflight } = {}) => {
             throw new Error('Selected subscription package is unavailable');
         }
 
-        const allowedProducts = allowedProductsForPlatform();
+        const allowedProducts = Capacitor.getPlatform() === 'ios'
+            ? {
+                '$rc_monthly': 'com.tacholator.app.instructorpro.monthly',
+                '$rc_annual': 'com.tacholator.app.instructorpro.yearly'
+            }
+            : {};
 
         if (
             !allowedProducts[packageId] ||
@@ -357,9 +315,10 @@ export const purchaseInstructorPro = async (packageId, { preflight } = {}) => {
             throw new Error('RevenueCat customer identity mismatch');
         }
 
-        if (typeof preflight === 'function') {
-            await preflight({ session, productId: selectedPackage.product.identifier });
-
+        // Authoritative purchase eligibility, checked inside the transaction
+        // lock and immediately before the store is opened.
+        if (preflight) {
+            await preflight();
             assertRevenueCatSession(session);
         }
 

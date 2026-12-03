@@ -1,189 +1,302 @@
-/**
- * Isolated fixture checks for the RevenueCat integration.
- * No network, no entities, no provider access: every payload is invented here.
- *
- * Run with: node revenuecat.check.mjs
- */
-import {
-  verifyWebhookAuthorization,
-  resolveEventIdentity,
-  resolvePlan,
-  normalizeSubscription,
-  mapProviderStatus,
-  buildSubscriptionRecord,
-  shouldApplyEvent,
-  verifyUserSubscriptions,
-  parseTimestamp,
-  eventTimestampMs,
-  environmentOf,
-  isSupportedEvent
-} from './base44/shared/revenueCat.ts';
-import { resolveEntitlement } from './base44/shared/entitlement.ts';
+import { Buffer } from 'node:buffer';
+import * as esbuild from 'esbuild';
 
-const SECRET = 'fixture_webhook_token_value';
-const USER = '6b0010703fecfa2168eaf06c';
-const OTHER_USER = '6b0010703fecfa2168eaf06d';
-const DAY = 24 * 60 * 60 * 1000;
-const now = Date.UTC(2026, 11, 1, 0, 0, 0);
-const nowIso = new Date(now).toISOString();
-const at = (offsetDays) => now + offsetDays * DAY;
+const UID = '69291dfc8ba784c871dcff5e';
+const UID2 = '6a0b844e31f56258c2f7ca6b';
+const MONTHLY = 'com.tacholator.app.instructorpro.monthly';
+const ANNUAL = 'com.tacholator.app.instructorpro.yearly';
 
-let failures = 0;
-function check(name, actual, expected) {
-  const ok = JSON.stringify(actual) === JSON.stringify(expected);
-  if (!ok) {
-    failures++;
-    console.log(`FAIL ${name}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
-  } else {
-    console.log(`ok   ${name}`);
+const results = [];
+const check = (label, ok, detail = '') =>
+  results.push(`${ok ? 'PASS' : 'FAIL'} | ${label}${ok ? '' : ' | ' + detail}`);
+
+const rejectOf = async (fn) => {
+  try {
+    await fn();
+    return null;
+  } catch (e) {
+    return e;
   }
+};
+
+/* ---- the official packages are stubbed so the real service code runs ---- */
+globalThis.__Capacitor = {
+  isNativePlatform: () => true,
+  getPlatform: () => 'ios'
+};
+
+const stubs = {
+  name: 'stubs',
+  setup(build) {
+    build.onResolve({ filter: /^@capacitor\/core$/ }, () => ({ path: 'cap', namespace: 'stubs' }));
+    build.onResolve({ filter: /^@revenuecat\/purchases-capacitor$/ }, () => ({ path: 'rc', namespace: 'stubs' }));
+    build.onLoad({ filter: /.*/, namespace: 'stubs' }, (args) => {
+      if (args.path === 'cap') {
+        return {
+          loader: 'js',
+          contents: `export const Capacitor = {
+            isNativePlatform: (...a) => globalThis.__Capacitor.isNativePlatform(...a),
+            getPlatform: (...a) => globalThis.__Capacitor.getPlatform(...a)
+          };`
+        };
+      }
+      return {
+        loader: 'js',
+        contents: `export const Purchases = new Proxy({}, {
+          get: (_t, key) => (...a) => globalThis.__Purchases[key](...a)
+        });`
+      };
+    });
+  }
+};
+
+globalThis.__Capacitor = {
+  isNativePlatform: () => true,
+  getPlatform: () => 'ios'
+};
+
+const bundled = await esbuild.build({
+  entryPoints: ['src/services/revenueCat.js'],
+  bundle: true,
+  write: false,
+  format: 'esm',
+  platform: 'neutral',
+  plugins: [stubs],
+  logLevel: 'silent',
+  define: {
+    'import.meta.env': JSON.stringify({
+      VITE_REVENUECAT_ENABLED: 'true',
+      VITE_REVENUECAT_IOS_API_KEY: 'appl_test'
+    })
+  }
+});
+
+const mod = await import(
+  'data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64')
+);
+
+function makeStore() {
+  const state = {
+    configured: true,
+    appUserID: UID,
+    log: [],
+    delayOfferings: 0,
+    changeIdentityOnPurchase: null,
+    packages: [
+      { identifier: '$rc_monthly', product: { identifier: MONTHLY } },
+      { identifier: '$rc_annual', product: { identifier: ANNUAL } }
+    ]
+  };
+
+  const Purchases = {
+    isConfigured: async () => ({ isConfigured: state.configured }),
+    configure: async ({ appUserID }) => {
+      state.log.push('configure');
+      state.configured = true;
+      state.appUserID = appUserID;
+    },
+    getAppUserID: async () => ({ appUserID: state.appUserID }),
+    logIn: async ({ appUserID }) => {
+      state.log.push('logIn');
+      state.appUserID = appUserID;
+      return {};
+    },
+    getOfferings: async () => {
+      state.log.push('getOfferings');
+      if (state.delayOfferings) {
+        await new Promise((r) => setTimeout(r, state.delayOfferings));
+      }
+      return { all: { default: { availablePackages: state.packages } } };
+    },
+    purchasePackage: async () => {
+      state.log.push('purchasePackage');
+      if (state.changeIdentityOnPurchase) {
+        state.appUserID = state.changeIdentityOnPurchase;
+      }
+      return { customerInfo: { entitlements: { active: { instructor_pro: {} } } } };
+    },
+    restorePurchases: async () => {
+      state.log.push('restorePurchases');
+      return { customerInfo: { entitlements: { active: {} } } };
+    },
+    getCustomerInfo: async () => {
+      state.log.push('getCustomerInfo');
+      return { customerInfo: {} };
+    }
+  };
+
+  const handle = { state, Purchases };
+  for (const key of Object.keys(state)) {
+    Object.defineProperty(handle, key, {
+      get: () => state[key],
+      set: (v) => { state[key] = v; }
+    });
+  }
+  return handle;
 }
 
-/* ---------------------------------------------------------------- auth ---- */
-check('auth: correct bearer token', verifyWebhookAuthorization(`Bearer ${SECRET}`, SECRET).ok, true);
-check('auth: raw token accepted', verifyWebhookAuthorization(SECRET, SECRET).ok, true);
-check('auth: wrong token', verifyWebhookAuthorization('Bearer nope', SECRET).reason, 'invalid_authorization');
-check('auth: missing header', verifyWebhookAuthorization(null, SECRET).reason, 'missing_authorization');
-check('auth: same-length wrong token', verifyWebhookAuthorization('Bearer xxxxxxxxxxxxxxxxxxxxxxxxxx', SECRET).ok, false);
-check('auth: secret not configured', verifyWebhookAuthorization(`Bearer ${SECRET}`, '').ok, false);
-
-/* ------------------------------------------------------------ identity ---- */
-check('identity: base44 id', resolveEventIdentity({ app_user_id: USER }).userId, USER);
-check('identity: anonymous', resolveEventIdentity({ app_user_id: '$RCAnonymousID:abc' }).reason, 'anonymous_identity');
-check('identity: not a base44 id', resolveEventIdentity({ app_user_id: 'user-123' }).reason, 'invalid_identity');
-check('identity: original differs', resolveEventIdentity({ app_user_id: USER, original_app_user_id: OTHER_USER }).reason, 'ambiguous_identity');
-check('identity: alias of another account', resolveEventIdentity({ app_user_id: USER, aliases: [OTHER_USER] }).reason, 'ambiguous_identity');
-check('identity: anonymous alias ignored', resolveEventIdentity({ app_user_id: USER, aliases: ['$RCAnonymousID:x'] }).reason, 'ok');
-
-/* -------------------------------------------------------------- events ---- */
-check('event: test supported', isSupportedEvent('TEST'), false);
-check('event: renewal supported', isSupportedEvent('RENEWAL'), true);
-check('event: unknown type refused', isSupportedEvent('SOMETHING_ELSE'), false);
-check('event: timestamp ms', eventTimestampMs({ event_timestamp_ms: at(0) }), now);
-check('event: timestamp missing', eventTimestampMs({}), null);
-check('event: environment sandbox', environmentOf({ environment: 'SANDBOX' }), 'sandbox');
-check('event: environment unknown', environmentOf({ environment: 'staging' }), null);
-
-/* ------------------------------------------------------------ products ---- */
-check('plan: apple monthly', resolvePlan('com.tacholator.app.instructorpro.monthly', 'app_store'), { provider: 'apple', billingPeriod: 'monthly' });
-check('plan: apple yearly', resolvePlan('com.tacholator.app.instructorpro.yearly', 'APP_STORE'), { provider: 'apple', billingPeriod: 'yearly' });
-check('plan: play store inactive', resolvePlan('instructor_pro:monthly', 'play_store'), null);
-check('plan: unknown product', resolvePlan('com.example.other', 'app_store'), null);
-check('plan: wrong store for apple id', resolvePlan('com.tacholator.app.instructorpro.monthly', 'stripe'), null);
-
-/* --------------------------------------------------------- normalising ---- */
-const appleBase = {
-  id: 'rc_sub_1',
-  store_subscription_identifier: 'apple_original_txn_1',
-  product: { store_identifier: 'com.tacholator.app.instructorpro.monthly' },
-  store: 'app_store',
-  environment: 'production',
-  status: 'active',
-  auto_renewal_status: 'will_renew',
-  current_period_start_at: at(-10),
-  current_period_end_at: at(20)
+let store = null;
+const use = () => {
+  store = makeStore();
+  globalThis.__Purchases = store.Purchases;
+  return store;
 };
 
-const active = normalizeSubscription(appleBase);
-check('normalise: provider', active.provider, 'apple');
-check('normalise: environment', active.environment, 'production');
-check('normalise: subscription id', active.providerSubscriptionId, 'apple_original_txn_1');
-check('normalise: end bounded by period end', active.entitlementEndAt, new Date(at(20)).toISOString());
-check('normalise: no cancellation', active.cancelAtPeriodEnd, false);
-check('normalise: missing environment refused', normalizeSubscription({ ...appleBase, environment: undefined }), null);
-check('normalise: google refused while inactive', normalizeSubscription({ ...appleBase, store: 'play_store', product: { store_identifier: 'instructor_pro:monthly' } }), null);
-check('normalise: unknown status has no access token', mapProviderStatus('apple', 'mystery').status, 'none');
-check('normalise: unknown status kept raw', mapProviderStatus('apple', 'mystery').providerStatus, 'mystery');
-check('normalise: seconds parsed', parseTimestamp(1796083200), new Date(1796083200 * 1000).toISOString());
+/* 1. export surface */
+const required = [
+  'isRevenueCatEnabled', 'isNativeSubscriptionPlatform', 'getRevenueCatApiKey',
+  'isRevenueCatAvailable', 'initializeRevenueCat', 'setRevenueCatSession',
+  'clearRevenueCatSession', 'getRevenueCatSession', 'assertRevenueCatSession',
+  'retryRevenueCatInitialization', 'getRevenueCatOfferings', 'getRevenueCatCustomerInfo',
+  'beginRevenueCatAccountDeletion', 'endRevenueCatAccountDeletion',
+  'isRevenueCatTransactionInProgress', 'PurchaseBlockedError',
+  'purchaseInstructorPro', 'restoreRevenueCatPurchases', 'classifyRevenueCatError'
+];
+const missing = required.filter((k) => mod[k] === undefined);
+check('every export the app imports still exists', missing.length === 0, missing.join(', '));
+check('availability follows the official key + native platform',
+  mod.isRevenueCatEnabled() === true && mod.isRevenueCatAvailable() === true);
+check('the web build is never offered a store',
+  (() => {
+    globalThis.__Capacitor.isNativePlatform = () => false;
+    const off = mod.isRevenueCatAvailable() === false;
+    globalThis.__Capacitor.isNativePlatform = () => true;
+    return off;
+  })());
 
-/* ------------------------------------------------------------- replay ---- */
-check('replay: new record applies', shouldApplyEvent({ eventAtMs: now, eventId: 'e1' }, null).apply, true);
-check('replay: duplicate skipped', shouldApplyEvent({ eventAtMs: now, eventId: 'e1' }, { providerEventId: 'e1', providerEventAt: nowIso }).reason, 'duplicate_event');
-check('replay: stale skipped', shouldApplyEvent({ eventAtMs: at(-1), eventId: 'e0' }, { providerEventId: 'e1', providerEventAt: nowIso }).reason, 'stale_event');
-check('replay: newer applies', shouldApplyEvent({ eventAtMs: at(1), eventId: 'e2' }, { providerEventId: 'e1', providerEventAt: nowIso }).apply, true);
+mod.setRevenueCatSession(UID);
 
-/* ------------------------------------------------- resolver integration ---- */
-const recordFor = (subscription) => buildSubscriptionRecord(USER, subscription, { verifiedAt: nowIso, eventId: 'e1', eventAtMs: now });
-const resolve = (records) => resolveEntitlement({ userId: USER, records, now: new Date(now), environment: 'production' });
+let s = use();
+s.configured = false;
+s.appUserID = null;
+const initialized = await mod.initializeRevenueCat(UID);
+check('initialize configures the SDK for the authenticated user',
+  initialized === true && s.appUserID === UID && s.log.includes('configure'));
 
-const production = resolve([recordFor(active)]);
-check('resolver: production apple grants', production.grantsAccess, true);
-check('resolver: provider reported', production.provider, 'apple');
+s = use();
+s.appUserID = 'someone-else';
+await mod.initializeRevenueCat(UID);
+check('initialize logs a mismatched customer in to the authenticated user',
+  s.log.includes('logIn') && s.appUserID === UID);
 
-const sandbox = resolve([recordFor(normalizeSubscription({ ...appleBase, environment: 'sandbox' }))]);
-check('resolver: sandbox never grants', sandbox.grantsAccess, false);
-check('resolver: sandbox ignored', sandbox.ignored[0].reason, 'sandbox');
+s = use();
+const anonymous = await rejectOf(() => mod.initializeRevenueCat('$RCAnonymousID:abc'));
+check('anonymous identities are refused',
+  anonymous?.message === 'Authenticated user ID required', anonymous?.message);
 
-const cancelled = normalizeSubscription({ ...appleBase, status: 'canceled', auto_renewal_status: 'will_not_renew' });
-const cancelledResult = resolve([recordFor(cancelled)]);
-check('resolver: cancellation keeps paid access', cancelledResult.grantsAccess, true);
-check('resolver: cancellation flagged', cancelledResult.cancellationScheduled, true);
-check('resolver: access ends at period end', cancelledResult.endsAt, new Date(at(20)).toISOString());
+s = use();
+s.delayOfferings = 60;
+const inflight = mod.getRevenueCatOfferings();
+mod.setRevenueCatSession(UID2);
+const stale = await rejectOf(() => inflight);
+mod.setRevenueCatSession(UID);
+check('session generation aborts an in-flight operation',
+  stale?.message === 'RevenueCat session is no longer valid', stale?.message);
 
-const lapsedCancelled = resolve([recordFor(normalizeSubscription({ ...appleBase, status: 'canceled', auto_renewal_status: 'will_not_renew', current_period_end_at: at(-1) }))]);
-check('resolver: lapsed cancellation denies', lapsedCancelled.grantsAccess, false);
+s = use();
+s.delayOfferings = 40;
+const firstTx = mod.purchaseInstructorPro('$rc_monthly', { preflight: async () => {} });
+const locked = await rejectOf(() =>
+  mod.purchaseInstructorPro('$rc_annual', { preflight: async () => {} })
+);
+await firstTx.catch(() => {});
+check('one transaction at a time',
+  locked?.message === 'A subscription transaction is already in progress', locked?.message);
+check('the lock releases afterwards', mod.isRevenueCatTransactionInProgress() === false);
 
-const trial = normalizeSubscription({ ...appleBase, status: 'trialing', trial_ends_at: at(2), current_period_end_at: at(2) });
-const trialResult = resolve([recordFor(trial)]);
-check('resolver: trial grants', trialResult.grantsAccess, true);
-check('resolver: trial flagged', trialResult.trial, true);
-check('resolver: trial recorded once', trial.trialConsumedAt !== null, true);
+s = use();
+const began = mod.beginRevenueCatAccountDeletion();
+const again = mod.beginRevenueCatAccountDeletion();
+const duringDeletion = await rejectOf(() => mod.purchaseInstructorPro('$rc_monthly', { preflight: async () => {} }));
+mod.endRevenueCatAccountDeletion();
+check('the deletion guard blocks purchases and cannot be entered twice',
+  began === true && again === false &&
+  duringDeletion?.message === 'Account deletion is in progress', duringDeletion?.message);
 
-const expired = resolve([recordFor(normalizeSubscription({ ...appleBase, status: 'expired', current_period_end_at: at(-2) }))]);
-check('resolver: expired denies', expired.grantsAccess, false);
-check('resolver: expired state', expired.state, 'expired');
+s = use();
+s.packages[0].product.identifier = 'test_store_monthly';
+const badProduct = await rejectOf(() => mod.purchaseInstructorPro('$rc_monthly', { preflight: async () => {} }));
+check('an unrecognised store product is refused',
+  badProduct?.message === 'Subscription product verification failed' && !s.log.includes('purchasePackage'));
 
-const refunded = resolve([recordFor(normalizeSubscription({ ...appleBase, status: 'revoked', current_period_end_at: at(20) }))]);
-check('resolver: revocation denies immediately', refunded.grantsAccess, false);
-
-const billingIssue = resolve([recordFor(normalizeSubscription({ ...appleBase, status: 'in_billing_retry' }))]);
-check('resolver: billing retry denies', billingIssue.grantsAccess, false);
-
-const grace = resolve([recordFor(normalizeSubscription({ ...appleBase, status: 'in_grace_period' }))]);
-check('resolver: grace grants', grace.grantsAccess, true);
-
-/* Stripe must keep working beside RevenueCat rows. */
-const stripeRow = {
-  id: 'stripe_row',
-  userId: USER,
-  provider: 'stripe',
-  providerStatus: 'active',
-  providerSubscriptionId: 'sub_stripe_1',
-  environment: 'production',
-  status: 'active',
-  billingPeriod: 'monthly',
-  entitlementEndAt: new Date(at(10)).toISOString(),
-  lastVerifiedAt: nowIso
+s = use();
+const verdict = {
+  eligible: false,
+  reason: 'existing_subscription',
+  action: 'manage_subscription',
+  target: 'native',
+  message: 'You already have an Instructor Pro subscription.'
 };
-const mixed = resolve([stripeRow, recordFor(normalizeSubscription({ ...appleBase, environment: 'sandbox' }))]);
-check('resolver: stripe access preserved', mixed.grantsAccess, true);
-check('resolver: stripe still the winner', mixed.provider, 'stripe');
+let afterProductChecks = false;
+let beforeStore = false;
+const blocked = await rejectOf(() =>
+  mod.purchaseInstructorPro('$rc_monthly', {
+    preflight: async () => {
+      afterProductChecks = s.log.includes('getOfferings');
+      beforeStore = !s.log.includes('purchasePackage');
+      throw new mod.PurchaseBlockedError(verdict);
+    }
+  })
+);
+check('eligibility is checked inside the lock, after product checks, before the store',
+  afterProductChecks && beforeStore);
+check('a blocked verdict never reaches the store',
+  blocked instanceof mod.PurchaseBlockedError &&
+  blocked.verdict === verdict &&
+  !s.log.includes('purchasePackage'));
 
-/* ------------------------------------------------------------- api client ---- */
-const fakeFetch = (status, body) => async () => ({ ok: status >= 200 && status < 300, status, json: async () => body });
+s = use();
+const purchased = await mod.purchaseInstructorPro('$rc_annual', { preflight: async () => {} });
+check('a purchase returns the store result only',
+  !!purchased?.customerInfo && s.log.filter((l) => l === 'purchasePackage').length === 1);
 
-const okResult = await verifyUserSubscriptions({
-  apiKey: 'sk_fixture',
-  userId: USER,
-  environment: 'production',
-  fetchImpl: fakeFetch(200, { items: [appleBase, { ...appleBase, id: 'rc_sub_2', environment: 'sandbox', store_subscription_identifier: 'apple_original_txn_2' }] })
-});
-check('api: only the requested environment returned', okResult.subscriptions.length, 1);
-check('api: sandbox row filtered out', okResult.subscriptions[0].environment, 'production');
+s = use();
+s.changeIdentityOnPurchase = UID2;
+const switched = await rejectOf(() => mod.purchaseInstructorPro('$rc_monthly', { preflight: async () => {} }));
+check('an identity change during the transaction is caught',
+  switched?.message === 'RevenueCat customer identity changed', switched?.message);
 
-const missingCustomer = await verifyUserSubscriptions({ apiKey: 'sk_fixture', userId: USER, environment: 'production', fetchImpl: fakeFetch(404, { message: 'Could not find customer' }) });
-check('api: missing customer is empty, not an error', missingCustomer.ok, true);
-check('api: missing customer has no subscriptions', missingCustomer.subscriptions.length, 0);
+const cancelled = mod.classifyRevenueCatError({ code: '1' });
+const pending = mod.classifyRevenueCatError({ code: '20' });
+const conflict = mod.classifyRevenueCatError({ code: '7' });
+const busy = mod.classifyRevenueCatError({ code: '15' });
+const config = mod.classifyRevenueCatError({ code: '23' });
+const unknown = mod.classifyRevenueCatError({});
+check('cancelled purchases stay silent', cancelled.type === 'cancelled' && cancelled.message === null);
+check('pending, conflict, busy, configuration and unknown are classified',
+  pending.type === 'pending' && conflict.type === 'account_conflict' &&
+  busy.type === 'busy' && config.type === 'configuration' && unknown.type === 'unknown');
 
-const apiFailure = await verifyUserSubscriptions({ apiKey: 'sk_fixture', userId: USER, environment: 'production', fetchImpl: fakeFetch(503, { message: 'upstream' }) });
-check('api: provider failure is reported', apiFailure.ok, false);
-check('api: provider failure triggers retry', apiFailure.status, 503);
+s = use();
+const restored = await mod.restoreRevenueCatPurchases();
+check('restoration returns customer info without a purchase',
+  !!restored && s.log.includes('restorePurchases') && !s.log.includes('purchasePackage'));
 
-const noKey = await verifyUserSubscriptions({ apiKey: '', userId: USER, environment: 'production', fetchImpl: fakeFetch(200, { items: [] }) });
-check('api: missing key refused', noKey.ok, false);
+s = use();
+s.configured = false;
+const notReady = await rejectOf(() => mod.getRevenueCatOfferings());
+check('an unconfigured SDK reports cleanly',
+  notReady?.message === 'RevenueCat is not initialized', notReady?.message);
 
-const badId = await verifyUserSubscriptions({ apiKey: 'sk_fixture', userId: 'not-an-id', environment: 'production', fetchImpl: fakeFetch(200, { items: [] }) });
-check('api: bad identity refused before the call', badId.error, 'invalid_user_id');
+let realBundle = 'OK';
+try {
+  await esbuild.build({
+    entryPoints: ['src/components/subscriptions/NativeInstructorSubscription.jsx'],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'browser',
+    jsx: 'automatic',
+    loader: { '.js': 'jsx' },
+    logLevel: 'silent',
+    define: { 'import.meta.env': '{}' }
+  });
+} catch (e) {
+  realBundle = 'FAIL :: ' + String(e.message).split('\n').slice(0, 3).join(' | ');
+}
+check('the app bundles against the installed official packages', realBundle === 'OK', realBundle);
 
-console.log(failures === 0 ? '\nALL CHECKS PASSED' : `\n${failures} CHECK(S) FAILED`);
-if (failures > 0) process.exitCode = 1;
+const failures = results.filter((r) => r.startsWith('FAIL'));
+console.log(results.join('\n'));
+console.log(`\n${results.length - failures.length}/${results.length} checks passed`);
+if (failures.length) process.exitCode = 1;
