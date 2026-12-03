@@ -1,6 +1,5 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { createPageUrl } from '@/utils';
 import { motion } from 'framer-motion';
 import { ChevronLeft, AlertTriangle } from 'lucide-react';
 import { topReasons } from '@/components/dashboard/topReasonsData';
@@ -10,7 +9,7 @@ export default function TopTenReasons() {
     <div className="min-h-screen bg-slate-50">
       <div className="max-w-3xl mx-auto px-4 py-6">
         <Link
-          to={createPageUrl('LearnerDashboard')}
+          to="/"
           className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-500 hover:text-[#071739] transition-colors mb-4"
         >
           <ChevronLeft className="w-4 h-4" />
