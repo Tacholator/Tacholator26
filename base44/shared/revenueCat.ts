@@ -746,6 +746,187 @@ export async function verifyUserSubscriptions(options: {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Runtime-portable transport and complete-response validation                 */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * A fetch that behaves the same in every runtime the functions run on.
+ *
+ * RevenueCat's reader asks for `redirect: 'error'` and a shared AbortSignal,
+ * which is not honoured identically everywhere. The same guarantee is kept here
+ * explicitly: any redirect is refused, and the request is bounded by its own
+ * timeout. The overall verification deadline passed in as the request signal is
+ * forwarded, so the whole read shares one budget instead of every page getting a
+ * fresh allowance. The underlying failure is recorded for diagnostics only.
+ */
+export function createRevenueCatFetch(
+  timeoutMs: number,
+  diagnostics: { error: string | null }
+): typeof fetch {
+  return (async (url: any, init?: any): Promise<Response> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    const deadline: AbortSignal | undefined = init?.signal;
+    const abortOnDeadline = () => controller.abort();
+
+    if (deadline?.aborted) {
+      clearTimeout(timer);
+      throw new Error('verification_deadline_exceeded');
+    }
+
+    if (deadline && typeof (deadline as any).addEventListener === 'function') {
+      deadline.addEventListener('abort', abortOnDeadline);
+    }
+
+    try {
+      const response = await fetch(url, {
+        headers: init?.headers,
+        redirect: 'manual',
+        signal: controller.signal
+      });
+
+      if (response.status >= 300 && response.status < 400) {
+        throw new Error('redirect_blocked');
+      }
+
+      return response;
+    } catch (error) {
+      if (!diagnostics.error) {
+        diagnostics.error = deadline?.aborted
+          ? 'verification_deadline_exceeded'
+          : String((error as any)?.message || error);
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      if (deadline && typeof (deadline as any).removeEventListener === 'function') {
+        deadline.removeEventListener('abort', abortOnDeadline);
+      }
+    }
+  }) as typeof fetch;
+}
+
+/**
+ * A 404 only means "no such customer" once the credentials and project behind
+ * the request are proven valid. Anything else is a configuration failure, an
+ * authentication failure, a wrong project id or an outage, and never absence.
+ */
+export async function probeRevenueCatConfiguration({ apiKey, fetchImpl, timeoutMs }: {
+  apiKey: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs: number;
+}): Promise<{ ok: boolean; reason: string | null }> {
+  const doFetch = fetchImpl ?? fetch;
+  // The project metadata endpoint is not readable with every RevenueCat key, so
+  // validity is proven with the customer listing of the same project: a 200
+  // there means the credentials and the project id are both real.
+  const url = `${RC_API_BASE}/projects/${encodeURIComponent(RC_PROJECT_ID)}/customers?limit=1`;
+
+  try {
+    const response = await doFetch(url, {
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        Accept: 'application/json'
+      },
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+
+    if (response.status === 200) return { ok: true, reason: null };
+    if (response.status === 401 || response.status === 403) {
+      return { ok: false, reason: 'revenuecat_auth_failed' };
+    }
+    if (response.status === 404) {
+      return { ok: false, reason: 'revenuecat_project_mismatch' };
+    }
+    return { ok: false, reason: 'revenuecat_configuration_unverified' };
+  } catch {
+    return { ok: false, reason: 'revenuecat_unreachable' };
+  }
+}
+
+export type AuthoritativeRead =
+  | { kind: 'verified'; result: VerificationResult }
+  | { kind: 'absent'; result: VerificationResult }
+  | { kind: 'unavailable'; reason: string };
+
+/**
+ * One authoritative read of a customer's subscriptions, shared by purchase
+ * eligibility, the webhook and the on-demand refresh.
+ *
+ * It owns the portable transport and the complete-response safeguards, so all
+ * three callers apply the same rules:
+ *  - `ok` must be true and the final status must be 200;
+ *  - not one item may have been rejected, because a partial read is not proof;
+ *  - the subscription list must really be an array;
+ *  - a 404 counts as absence only once the credentials and project are proven,
+ *    exactly as purchase eligibility already required.
+ *
+ * Anything else is returned as unavailable, and a caller must not synchronise.
+ */
+export async function readAuthoritativeSubscriptions({
+  apiKey,
+  userId,
+  environment,
+  projectId,
+  timeoutMs = 15000,
+  fetchImpl
+}: {
+  apiKey: string;
+  userId: string;
+  environment: RcEnvironment;
+  projectId?: string;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}): Promise<AuthoritativeRead> {
+  const diagnostics: { error: string | null } = { error: null };
+  const doFetch = fetchImpl ?? createRevenueCatFetch(timeoutMs, diagnostics);
+
+  const describe = (reason: string) => (diagnostics.error ? `${reason}:${diagnostics.error}` : reason);
+
+  const result = await verifyUserSubscriptions({
+    apiKey,
+    userId,
+    environment,
+    projectId,
+    fetchImpl: doFetch,
+    timeoutMs
+  });
+
+  if (!result.ok) {
+    return { kind: 'unavailable', reason: describe(result.error ?? 'revenuecat_verification_failed') };
+  }
+
+  if (result.status === 404) {
+    const configuration = await probeRevenueCatConfiguration({ apiKey, fetchImpl: doFetch, timeoutMs });
+
+    if (!configuration.ok) {
+      return {
+        kind: 'unavailable',
+        reason: describe(configuration.reason ?? 'revenuecat_configuration_unverified')
+      };
+    }
+
+    return { kind: 'absent', result };
+  }
+
+  if (result.status !== 200) {
+    return { kind: 'unavailable', reason: describe('revenuecat_unexpected_status') };
+  }
+
+  if (result.rejected !== 0) {
+    return { kind: 'unavailable', reason: describe('revenuecat_rejected_subscriptions') };
+  }
+
+  if (!Array.isArray(result.subscriptions)) {
+    return { kind: 'unavailable', reason: describe('revenuecat_invalid_response') };
+  }
+
+  return { kind: 'verified', result };
+}
+
+/* -------------------------------------------------------------------------- */
 /* Persistence payload and replay safety                                       */
 /* -------------------------------------------------------------------------- */
 

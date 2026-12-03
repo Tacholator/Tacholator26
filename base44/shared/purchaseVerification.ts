@@ -8,12 +8,8 @@ import {
   verifyStripeSubscriptionOwnership,
   isUsableCheckoutSession
 } from './instructorSubscription.ts';
-import {
-  RC_API_BASE,
-  RC_PROJECT_ID,
-  resolveRevenueCatPurchaseEligibility,
-  verifyUserSubscriptions
-} from './revenueCat.ts';
+import { resolveRevenueCatPurchaseEligibility, readAuthoritativeSubscriptions } from './revenueCat.ts';
+import { findIdentityConflicts } from './subscriptionPersistence.ts';
 import { buildSubscriptionState } from './subscriptionSync.ts';
 
 /**
@@ -431,102 +427,6 @@ export async function collectStripeEvidence({ stripe, user, records }: {
   };
 }
 
-/**
- * A fetch that behaves the same in every runtime the functions run on.
- *
- * RevenueCat's reader asks for `redirect: 'error'` and a shared AbortSignal,
- * which is not honoured identically everywhere. The same guarantee is kept here
- * explicitly: any redirect is refused, and the request is bounded by its own
- * timeout. The underlying failure is recorded for diagnostics.
- */
-function createRevenueCatFetch(timeoutMs: number, diagnostics: { error: string | null }) {
-  return async (url: string, init?: any): Promise<Response> => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-    // The reader owns one overall verification deadline and passes it in as the
-    // request signal. Forwarding it makes that the real budget: whichever fires
-    // first, the overall deadline or this request's own guard, aborts the
-    // request, instead of every page getting a fresh allowance.
-    const deadline: AbortSignal | undefined = init?.signal;
-    const abortOnDeadline = () => controller.abort();
-
-    if (deadline?.aborted) {
-      clearTimeout(timer);
-      throw new Error('verification_deadline_exceeded');
-    }
-
-    if (deadline && typeof (deadline as any).addEventListener === 'function') {
-      deadline.addEventListener('abort', abortOnDeadline);
-    }
-
-    try {
-      const response = await fetch(url, {
-        headers: init?.headers,
-        redirect: 'manual',
-        signal: controller.signal
-      });
-
-      if (response.status >= 300 && response.status < 400) {
-        throw new Error('redirect_blocked');
-      }
-
-      return response;
-    } catch (error) {
-      if (!diagnostics.error) {
-        diagnostics.error = deadline?.aborted
-          ? 'verification_deadline_exceeded'
-          : String((error as any)?.message || error);
-      }
-      throw error;
-    } finally {
-      clearTimeout(timer);
-      if (deadline && typeof (deadline as any).removeEventListener === 'function') {
-        deadline.removeEventListener('abort', abortOnDeadline);
-      }
-    }
-  };
-}
-
-/**
- * A 404 only means "no such customer" once the credentials and project behind
- * the request are proven valid. Anything else is a configuration failure, an
- * authentication failure, a wrong project id or an outage, and never absence.
- */
-async function probeRevenueCatConfiguration({ apiKey, fetchImpl, timeoutMs }: {
-  apiKey: string;
-  fetchImpl?: typeof fetch;
-  timeoutMs: number;
-}): Promise<{ ok: boolean; reason: string | null }> {
-  const doFetch = fetchImpl ?? fetch;
-  // The project metadata endpoint is not readable with every RevenueCat key, so
-  // validity is proven with the customer listing of the same project: a 200
-  // there means the credentials and the project id are both real.
-  const url = `${RC_API_BASE}/projects/${encodeURIComponent(RC_PROJECT_ID)}/customers?limit=1`;
-
-  try {
-    const response = await doFetch(url, {
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        Accept: 'application/json'
-      },
-      redirect: 'error',
-      signal: AbortSignal.timeout(timeoutMs)
-    });
-
-    if (response.status === 200) return { ok: true, reason: null };
-    if (response.status === 401 || response.status === 403) {
-      return { ok: false, reason: 'revenuecat_auth_failed' };
-    }
-    if (response.status === 404) {
-      return { ok: false, reason: 'revenuecat_project_mismatch' };
-    }
-    return { ok: false, reason: 'revenuecat_configuration_unverified' };
-  } catch {
-    return { ok: false, reason: 'revenuecat_unreachable' };
-  }
-}
-
 function classifyRevenueCatBlock(subscriptions: any[]): PurchaseReason {
   const statuses = subscriptions.map((s) => s?.providerStatus);
 
@@ -620,44 +520,25 @@ export async function collectRevenueCatEvidence({ user, fetchImpl, now = new Dat
     return { status: 'unavailable', reason: 'revenuecat_api_key_missing', blocking: null, subscriptions: [] };
   }
 
-  const diagnostics: { error: string | null } = { error: null };
-  const doFetch = fetchImpl ?? createRevenueCatFetch(timeoutMs, diagnostics);
-
-  const describe = (reason: string) =>
-    diagnostics.error ? `${reason}:${diagnostics.error}` : reason;
-
-  const verification = await verifyUserSubscriptions({
+  // The same read the webhook and the refresh use: portable transport, a 200
+  // response with nothing rejected, and absence proven before it counts.
+  const read = await readAuthoritativeSubscriptions({
     apiKey,
     userId: user.id,
     environment: 'production',
-    fetchImpl: doFetch,
+    fetchImpl,
     timeoutMs
   });
 
-  if (!verification.ok) {
-    return {
-      status: 'unavailable',
-      reason: describe(verification.error ?? 'revenuecat_verification_failed'),
-      blocking: null,
-      subscriptions: []
-    };
+  if (read.kind === 'unavailable') {
+    return { status: 'unavailable', reason: read.reason, blocking: null, subscriptions: [] };
   }
 
-  if (verification.status === 404) {
-    const configuration = await probeRevenueCatConfiguration({ apiKey, fetchImpl: doFetch, timeoutMs });
-
-    if (!configuration.ok) {
-      return {
-        status: 'unavailable',
-        reason: describe(configuration.reason ?? 'revenuecat_configuration_unverified'),
-        blocking: null,
-        subscriptions: []
-      };
-    }
-
+  if (read.kind === 'absent') {
     return { status: 'absent', reason: null, blocking: null, subscriptions: [] };
   }
 
+  const verification = read.result;
   const eligibility = resolveRevenueCatPurchaseEligibility(verification, now);
 
   if (eligibility.eligible) {
@@ -791,9 +672,22 @@ export function resolvePurchaseVerdict({
     return blocked('verification_unavailable', 'retry_verification', PURCHASE_MESSAGES.verification_unavailable);
   }
 
+  // Stored records that disagree about which provider subscription this account
+  // holds: ownership is uncertain, so no new purchase may start.
+  if (findIdentityConflicts(records).length > 0) {
+    return blocked('verification_unavailable', 'retry_verification', PURCHASE_MESSAGES.verification_unavailable);
+  }
+
   // A live or unresolved native subscription.
   if (revenuecat.blocking) {
-    const sub = revenuecat.blockingSubscription ?? revenuecat.subscriptions[0];
+    const sub = revenuecat.blockingSubscription ?? null;
+
+    // Which provider holds it could not be established, so naming one would send
+    // the instructor to the wrong store. Safe guidance instead.
+    if (!sub) {
+      return blocked('verification_unavailable', 'retry_verification', PURCHASE_MESSAGES.verification_unavailable);
+    }
+
     return blocked(
       revenuecat.blocking,
       'manage_subscription',

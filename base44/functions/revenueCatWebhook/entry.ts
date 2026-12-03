@@ -1,4 +1,4 @@
-import { createClientFromRequest } from 'npm:@base44/sdk@0.8.23';
+import { createClientFromRequest } from 'npm:@base44/sdk@0.8.64';
 import {
   verifyWebhookAuthorization,
   resolveEventIdentity,
@@ -6,7 +6,7 @@ import {
   eventTimestampMs,
   environmentOf,
   isSupportedEvent,
-  verifyUserSubscriptions,
+  readAuthoritativeSubscriptions,
   isBase44UserId,
   RC_PROJECT_ID
 } from '../../shared/revenueCat.ts';
@@ -80,27 +80,47 @@ export default async function (req) {
   }
 
   const apiKey = Deno.env.get('REVENUECAT_SECRET_API_KEY');
-  const verified = await verifyUserSubscriptions({
+
+  // Stamped before the read: the ordering rule compares when each verification
+  // began, so a slow webhook cannot overwrite a newer verification.
+  const verificationStartedAt = new Date();
+
+  // One shared read with purchase eligibility and the refresh: portable
+  // transport, and a response accepted only when it is complete and unrejected.
+  const read = await readAuthoritativeSubscriptions({
     apiKey: apiKey ?? '',
     userId: identity.userId,
     environment,
     projectId: RC_PROJECT_ID
   });
 
-  if (!verified.ok) {
+  if (read.kind === 'unavailable') {
     // Ask RevenueCat to redeliver rather than storing unverified state.
-    return Response.json({ error: 'verification_unavailable', reason: verified.error }, { status: 500 });
+    console.warn('revenueCatWebhook verification unavailable:', read.reason);
+    return Response.json({ error: 'verification_unavailable' }, { status: 500 });
+  }
+
+  // Proven absence: RevenueCat holds no customer for this account, so there is
+  // nothing verified to write and nothing to revoke.
+  if (read.kind === 'absent') {
+    return Response.json({
+      received: true,
+      event: type,
+      environment,
+      customerAbsent: true,
+      writes: 0
+    });
   }
 
   const eventId = typeof event.id === 'string' && event.id ? event.id : null;
   const eventAtMs = eventTimestampMs(event);
-  const recordMeta = { verifiedAt: new Date().toISOString(), eventId, eventAtMs };
+  const recordMeta = { verifiedAt: verificationStartedAt.toISOString(), eventId, eventAtMs };
 
   // The webhook and the on-demand refresh share one write path, so both apply
   // the same identity, ordering and duplicate rules.
   const sync = await syncVerifiedSubscriptions(base44, {
     userId: identity.userId,
-    subscriptions: verified.subscriptions,
+    subscriptions: read.result.subscriptions,
     meta: recordMeta
   });
 
@@ -114,10 +134,10 @@ export default async function (req) {
     received: true,
     event: type,
     environment,
-    verified: verified.subscriptions.length,
+    verified: read.result.subscriptions.length,
     written: sync.written,
     skipped: sync.skipped,
-    collapsed: sync.collapsed,
+    conflicts: sync.conflicts.length,
     transferSources: transferSources.length
   });
 }
