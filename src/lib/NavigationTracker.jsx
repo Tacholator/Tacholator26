@@ -10,6 +10,12 @@ export default function NavigationTracker() {
     const { Pages, mainPage } = pagesConfig;
     const mainPageKey = mainPage ?? Object.keys(Pages)[0];
 
+    // Start every page at the top, so the fixed frosted mobile top bar never
+    // covers the first card (for example the Unlock Full Access card on home).
+    useEffect(() => {
+        window.scrollTo(0, 0);
+    }, [location.pathname]);
+
     // Post navigation changes to parent window
     useEffect(() => {
         window.parent?.postMessage({
