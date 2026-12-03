@@ -75,6 +75,11 @@ export default async function (req) {
       resumeCheckout: verdict.resumeCheckout,
       target,
       verification: verdict.verification,
+      // Internal reason codes for the instructor's own support requests.
+      verificationDetail: {
+        stripe: stripeEvidence.ok ? null : stripeEvidence.reason,
+        revenuecat: revenuecat.reason
+      },
       environment: 'production',
       checkedAt: now.toISOString()
     });

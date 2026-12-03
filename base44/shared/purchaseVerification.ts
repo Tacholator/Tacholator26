@@ -430,6 +430,42 @@ export async function collectStripeEvidence({ stripe, user, records }: {
 }
 
 /**
+ * A fetch that behaves the same in every runtime the functions run on.
+ *
+ * RevenueCat's reader asks for `redirect: 'error'` and a shared AbortSignal,
+ * which is not honoured identically everywhere. The same guarantee is kept here
+ * explicitly: any redirect is refused, and the request is bounded by its own
+ * timeout. The underlying failure is recorded for diagnostics.
+ */
+function createRevenueCatFetch(timeoutMs: number, diagnostics: { error: string | null }) {
+  return async (url: string, init?: any): Promise<Response> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const response = await fetch(url, {
+        headers: init?.headers,
+        redirect: 'manual',
+        signal: controller.signal
+      });
+
+      if (response.status >= 300 && response.status < 400) {
+        throw new Error('redirect_blocked');
+      }
+
+      return response;
+    } catch (error) {
+      if (!diagnostics.error) {
+        diagnostics.error = String((error as any)?.message || error);
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
+
+/**
  * A 404 only means "no such customer" once the credentials and project behind
  * the request are proven valid. Anything else is a configuration failure, an
  * authentication failure, a wrong project id or an outage, and never absence.
@@ -499,28 +535,39 @@ export async function collectRevenueCatEvidence({ user, fetchImpl, now = new Dat
     return { status: 'unavailable', reason: 'revenuecat_api_key_missing', blocking: null, subscriptions: [] };
   }
 
+  const diagnostics: { error: string | null } = { error: null };
+  const doFetch = fetchImpl ?? createRevenueCatFetch(timeoutMs, diagnostics);
+
+  const describe = (reason: string) =>
+    diagnostics.error ? `${reason}:${diagnostics.error}` : reason;
+
   const verification = await verifyUserSubscriptions({
     apiKey,
     userId: user.id,
     environment: 'production',
-    fetchImpl,
+    fetchImpl: doFetch,
     timeoutMs
   });
 
   if (!verification.ok) {
     return {
       status: 'unavailable',
-      reason: verification.error ?? 'revenuecat_verification_failed',
+      reason: describe(verification.error ?? 'revenuecat_verification_failed'),
       blocking: null,
       subscriptions: []
     };
   }
 
   if (verification.status === 404) {
-    const configuration = await probeRevenueCatConfiguration({ apiKey, fetchImpl, timeoutMs });
+    const configuration = await probeRevenueCatConfiguration({ apiKey, fetchImpl: doFetch, timeoutMs });
 
     if (!configuration.ok) {
-      return { status: 'unavailable', reason: configuration.reason, blocking: null, subscriptions: [] };
+      return {
+        status: 'unavailable',
+        reason: describe(configuration.reason ?? 'revenuecat_configuration_unverified'),
+        blocking: null,
+        subscriptions: []
+      };
     }
 
     return { status: 'absent', reason: null, blocking: null, subscriptions: [] };
