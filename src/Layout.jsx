@@ -153,6 +153,11 @@ export default function Layout({ children, currentPageName }) {
 
   const navItems = buildNavigation(isInstructor, isMainAdmin, pupilStatus, testRoutesAccessEnabled, practicalTestPassDate, hasPublishedTestRoutes);
 
+  // The mobile top controls (menu, notifications, account) belong to the home screens only.
+  const showMobileTopControls = currentPageName === 'Home'
+    || currentPageName === 'InstructorDashboard'
+    || currentPageName === 'LearnerDashboard';
+
   const handleLogout = () => {
     base44.auth.logout();
   };
@@ -506,22 +511,26 @@ export default function Layout({ children, currentPageName }) {
       </AnimatePresence>
 
       {/* Main Content */}
-      <main className="lg:pl-64 pb-nav-safe pt-[4.25rem] lg:pt-0">
+      <main className={`lg:pl-64 pb-nav-safe lg:pt-0 ${showMobileTopControls ? 'pt-[4.25rem]' : ''}`}>
         <AppDownloadBanner />
         {children}
       </main>
 
-      {/* Mobile Top Bar (blurred backdrop behind the top buttons) */}
-      <MobileTopBar />
+      {showMobileTopControls && (
+        <>
+          {/* Mobile Top Bar (blurred backdrop behind the top buttons) */}
+          <MobileTopBar />
 
-      {/* Mobile Menu Button (top left) */}
-      <MobileMenuButton onClick={() => setMobileMenuOpen(true)} />
+          {/* Mobile Menu Button (top left) */}
+          <MobileMenuButton onClick={() => setMobileMenuOpen(true)} />
 
-      {/* Mobile Notifications Button (top right, left of account) */}
-      <MobileNotificationButton count={unreadNotificationsCount} isInstructor={isInstructor} />
+          {/* Mobile Notifications Button (top right, left of account) */}
+          <MobileNotificationButton count={unreadNotificationsCount} isInstructor={isInstructor} />
 
-      {/* Mobile Account Button (top right) */}
-      <MobileAccountButton user={user} />
+          {/* Mobile Account Button (top right) */}
+          <MobileAccountButton user={user} />
+        </>
+      )}
 
       {/* Mobile Bottom Navigation */}
       <MobileBottomNav 
