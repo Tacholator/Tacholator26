@@ -74,12 +74,9 @@ export default async function (req) {
       existingSubscription: verdict.existingSubscription,
       resumeCheckout: verdict.resumeCheckout,
       target,
+      // Coarse provider status only. Raw provider errors stay in the server log
+      // so nothing internal reaches the client.
       verification: verdict.verification,
-      // Internal reason codes for the instructor's own support requests.
-      verificationDetail: {
-        stripe: stripeEvidence.ok ? null : stripeEvidence.reason,
-        revenuecat: revenuecat.reason
-      },
       environment: 'production',
       checkedAt: now.toISOString()
     });

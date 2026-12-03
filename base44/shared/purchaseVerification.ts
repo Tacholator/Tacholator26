@@ -60,6 +60,8 @@ export interface RevenueCatEvidence {
   reason: string | null;
   blocking: PurchaseReason;
   subscriptions: any[];
+  /** The subscription that is actually stopping a purchase, when one is. */
+  blockingSubscription?: any | null;
 }
 
 export interface ExistingSubscription {
@@ -522,6 +524,68 @@ function classifyRevenueCatBlock(subscriptions: any[]): PurchaseReason {
   return 'existing_subscription';
 }
 
+const BLOCKING_BILLING_STATUSES = [
+  'billing_grace_period',
+  'in_grace_period',
+  'billing_retry',
+  'on_hold',
+  'paused'
+];
+
+/**
+ * The one subscription actually stopping a purchase, matched to the reason it
+ * blocks for, rather than whichever record the provider happened to return
+ * first. Naming the right one is what lets the app send the instructor to the
+ * provider that really holds it.
+ */
+function findBlockingSubscription(
+  subscriptions: any[],
+  blocking: PurchaseReason,
+  now: Date
+): any | null {
+  const list = Array.isArray(subscriptions) ? subscriptions : [];
+  const nowMs = now.getTime();
+
+  const blocksNow = (sub: any) => {
+    const status = typeof sub?.providerStatus === 'string' ? sub.providerStatus : '';
+
+    if (
+      status === 'active' ||
+      status === 'trialing' ||
+      status === 'pending' ||
+      BLOCKING_BILLING_STATUSES.includes(status)
+    ) {
+      return true;
+    }
+
+    if (status === 'canceled') {
+      const end = Date.parse(sub?.entitlementEndAt ?? sub?.currentPeriodEndAt);
+      return Number.isFinite(end) && end > nowMs;
+    }
+
+    return false;
+  };
+
+  const candidates = list.filter(blocksNow);
+  if (candidates.length === 0) return null;
+
+  if (blocking === 'pending_purchase') {
+    return candidates.find((sub) => sub?.providerStatus === 'pending') ?? candidates[0];
+  }
+
+  if (blocking === 'billing_issue') {
+    return candidates.find((sub) => BLOCKING_BILLING_STATUSES.includes(sub?.providerStatus)) ?? candidates[0];
+  }
+
+  // An active or still-paid subscription: the one running longest is the one
+  // that will keep blocking, so that is the one worth naming.
+  return candidates.reduce((latest, sub) => {
+    const latestEnd = Date.parse(latest?.entitlementEndAt ?? latest?.currentPeriodEndAt ?? '') || 0;
+    const subEnd = Date.parse(sub?.entitlementEndAt ?? sub?.currentPeriodEndAt ?? '') || 0;
+    return subEnd > latestEnd ? sub : latest;
+  }, candidates[0]);
+}
+
 /** Verified production RevenueCat state, with absence proven before it counts. */
 export async function collectRevenueCatEvidence({ user, fetchImpl, now = new Date(), timeoutMs = 15000 }: {
   user: any;
@@ -580,11 +644,13 @@ export async function collectRevenueCatEvidence({ user, fetchImpl, now = new Dat
   }
 
   if (eligibility.reason === 'revenuecat_existing_subscription') {
+    const blocking = classifyRevenueCatBlock(verification.subscriptions);
     return {
       status: 'verified',
       reason: eligibility.reason,
-      blocking: classifyRevenueCatBlock(verification.subscriptions),
-      subscriptions: verification.subscriptions
+      blocking,
+      subscriptions: verification.subscriptions,
+      blockingSubscription: findBlockingSubscription(verification.subscriptions, blocking, now)
     };
   }
 
@@ -595,7 +661,12 @@ export async function collectRevenueCatEvidence({ user, fetchImpl, now = new Dat
       status: 'verified',
       reason: eligibility.reason,
       blocking: 'existing_subscription',
-      subscriptions: verification.subscriptions
+      subscriptions: verification.subscriptions,
+      blockingSubscription: findBlockingSubscription(
+        verification.subscriptions,
+        'existing_subscription',
+        now
+      )
     };
   }
 
@@ -701,7 +772,7 @@ export function resolvePurchaseVerdict({
 
   // A live or unresolved native subscription.
   if (revenuecat.blocking) {
-    const sub = revenuecat.subscriptions[0];
+    const sub = revenuecat.blockingSubscription ?? revenuecat.subscriptions[0];
     return blocked(
       revenuecat.blocking,
       'manage_subscription',
