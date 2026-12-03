@@ -20,21 +20,11 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import SubscriptionStatusCard from '@/components/subscriptions/SubscriptionStatusCard';
 import SavingsBreakdown from '@/components/subscriptions/SavingsBreakdown';
+import PlanBenefits from '@/components/subscriptions/PlanBenefits';
 import {
   ArrowLeft, Star, Shield, CheckCircle, Loader2, AlertTriangle,
   RefreshCw, ExternalLink, Store, CreditCard, Info
 } from 'lucide-react';
-
-const FEATURES = [
-  'Unlimited pupils',
-  'Advanced calendar & availability',
-  'Automated booking & approvals',
-  'Payment management & invoicing',
-  'Coursework & homework tools',
-  'Progress tracking & reports',
-  'Messaging with pupils',
-  'Priority support'
-];
 
 const STORE_MANAGEMENT_URL = {
   apple: 'https://apps.apple.com/account/subscriptions',
@@ -487,6 +477,8 @@ export default function NativeInstructorSubscription() {
 
                   <CardContent className="flex flex-1 flex-col gap-3 pt-2">
                     {option.id === 'yearly' && <SavingsBreakdown savings={savings} />}
+
+                    <PlanBenefits className="flex-1" />
 
                     <Button
                       onClick={() => setSelectedPlan(option.id)}
