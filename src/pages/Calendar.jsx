@@ -15,7 +15,7 @@ import {
   Lock,
   Zap
 } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -57,6 +57,7 @@ import moment from 'moment';
 const VIEW_MODES = ['day', 'week', 'month'];
 
 export default function Calendar() {
+  const navigateToPage = useNavigate();
   const [currentDate, setCurrentDate] = useState(moment());
   const [viewMode, setViewMode] = useState('month');
   const [showListView, setShowListView] = useState(() => {
@@ -1308,12 +1309,7 @@ export default function Calendar() {
         onOpenChange={setShowSettingsModal}
         onOpenWorkingHours={() => setShowWorkingHoursModal(true)}
         onOpenCloseDay={() => setShowCloseDayModal(true)}
-        onOpenCreateSlot={() => {
-          setSelectedSlotInstance(null);
-          setSelectedSlotDateTime(null);
-          setCreateSlotInitialType('lesson');
-          setShowCreateSlotModal(true);
-        }}
+        onOpenCreateSlot={() => navigateToPage('/CreateBookableSlots')}
         availabilityMode={availabilityMode}
         onAvailabilityModeChange={setAvailabilityMode}
       />
