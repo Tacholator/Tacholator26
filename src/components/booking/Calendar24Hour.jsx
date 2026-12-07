@@ -43,16 +43,18 @@ const ruleMatchesDate = (rule, day) => {
 
 const ROW_PX = 22.5;
 
-const CANCELLED_STATUSES = [
+// No cancelled or declined booking is ever drawn in the week/day grid, whoever
+// cancelled it. The slot it freed already renders as available (or nothing at
+// all), so keeping the dead booking would paint a phantom block beside the real
+// slot. This matches the month view, which hides the same statuses.
+const HIDDEN_BOOKING_STATUSES = new Set([
   'cancelled',
   'cancelled_by_instructor',
-  'declined_by_instructor'
-];
-
-// Cancellations made by the pupil are hidden from the week/day grid entirely —
-// the slot they freed is shown as available again, and drawing the cancelled
-// booking beside it (or beside a re-confirmed lesson) is just noise.
-const PUPIL_CANCELLED_STATUSES = ['cancelled_by_pupil', 'cancelled_late_by_pupil'];
+  'cancelled_by_pupil',
+  'cancelled_late_by_pupil',
+  'declined_by_instructor',
+  'deleted'
+]);
 
 export default function Calendar24Hour({
   viewMode = 'week',
@@ -190,8 +192,8 @@ export default function Calendar24Hour({
 
       // Bookings
       bookings.forEach(b => {
-        if (b.isDeleted || b.status === 'deleted') return;
-        if (PUPIL_CANCELLED_STATUSES.includes(b.status)) return;
+        if (b.isDeleted) return;
+        if (HIDDEN_BOOKING_STATUSES.has(b.status)) return;
         const bs = moment(b.startAtUtc).local();
         const be = moment(b.endAtUtc).local();
         if (!bs.isSame(day, 'day') && !be.isSame(day, 'day')) {
@@ -200,9 +202,6 @@ export default function Calendar24Hour({
         }
         let state = 'reserved_pending';
         if (b.status === 'completed') state = 'completed';
-        // Every cancellation flavour (by pupil, late by pupil, by instructor,
-        // declined) must render as cancelled — never as a pending lesson.
-        else if (CANCELLED_STATUSES.includes(b.status)) state = 'cancelled';
         else if (b.status === 'no_show') state = 'no_show';
         else if (b.status === 'confirmed') state = b.isPracticalTest ? 'confirmed_test' : 'confirmed';
         else if (b.status === 'reserved_pending_instructor') state = 'reserved_pending';
