@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { base44 } from '@/api/base44Client';
@@ -18,6 +18,9 @@ import { TimePicker } from '@/components/ui/TimePicker';
 import { ArrowLeft, CalendarDays, CalendarPlus, Loader2, Lock, Zap } from 'lucide-react';
 import { useToast } from '@/components/ui/use-toast';
 import { useInstructorSubscription } from '@/hooks/useInstructorSubscription';
+import SlotsMonthCalendar from '@/components/booking/SlotsMonthCalendar';
+import DaySlotsDialog from '@/components/booking/DaySlotsDialog';
+import ApplyDefaultDayDialog from '@/components/booking/ApplyDefaultDayDialog';
 
 const DAYS = [
   { value: 'mon', label: 'Mon' },
@@ -63,6 +66,9 @@ export default function CreateBookableSlots() {
   const [repeatWeekly, setRepeatWeekly] = useState(false);
   const [selectedDays, setSelectedDays] = useState([initialStart.format('ddd').toLowerCase()]);
   const [stopDate, setStopDate] = useState('');
+  const [selectedDate, setSelectedDate] = useState(null);
+  const [showDayDialog, setShowDayDialog] = useState(false);
+  const [showApplyDefaultDay, setShowApplyDefaultDay] = useState(false);
 
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -87,6 +93,31 @@ export default function CreateBookableSlots() {
   });
 
   const bookings = allBookings.filter(b => !b.isDeleted);
+
+  const { data: defaultDays = [] } = useQuery({
+    queryKey: ['defaultDay', user?.id],
+    queryFn: () => base44.entities.DefaultDay.filter({ instructorId: user.id }),
+    enabled: !!user?.id
+  });
+
+  const defaultDay = defaultDays[0];
+
+  const availableCounts = useMemo(() => {
+    const counts = {};
+    slotInstances.forEach(slot => {
+      if (slot.status !== 'available') return;
+      const key = moment(slot.startAtUtc).local().format('YYYY-MM-DD');
+      counts[key] = (counts[key] || 0) + 1;
+    });
+    return counts;
+  }, [slotInstances]);
+
+  const slotsForSelectedDate = useMemo(() => {
+    if (!selectedDate) return [];
+    return slotInstances
+      .filter(slot => moment(slot.startAtUtc).local().format('YYYY-MM-DD') === selectedDate)
+      .sort((a, b) => moment(a.startAtUtc).valueOf() - moment(b.startAtUtc).valueOf());
+  }, [slotInstances, selectedDate]);
 
   const createSlotsMutation = useMutation({
     mutationFn: async (slotData) => {
@@ -205,6 +236,24 @@ export default function CreateBookableSlots() {
     );
   };
 
+  const handleSelectDay = (dateStr) => {
+    setSelectedDate(dateStr);
+    setShowDayDialog(true);
+  };
+
+  const handleApplyDefaultDay = () => {
+    setShowDayDialog(false);
+    setShowApplyDefaultDay(true);
+  };
+
+  const handleCreateCustom = () => {
+    setStartDate(selectedDate);
+    setShowDayDialog(false);
+    setTimeout(() => {
+      document.getElementById('slot-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 100);
+  };
+
   const canPublish = !!startDate
     && !!startTime
     && !!lessonDuration
@@ -266,7 +315,15 @@ export default function CreateBookableSlots() {
           </div>
         )}
 
-        <div className="bg-white rounded-2xl border border-slate-100 shadow-sm p-5 space-y-5">
+        <div className="bg-white rounded-2xl border border-slate-100 shadow-sm p-4 mb-4">
+          <SlotsMonthCalendar
+            counts={availableCounts}
+            selectedDate={selectedDate}
+            onSelectDay={handleSelectDay}
+          />
+        </div>
+
+        <div id="slot-form" className="bg-white rounded-2xl border border-slate-100 shadow-sm p-5 space-y-5">
           <div className="space-y-2">
             <Label>Start date</Label>
             <Input
@@ -356,6 +413,26 @@ export default function CreateBookableSlots() {
           </Button>
         </div>
       </div>
+
+      <DaySlotsDialog
+        open={showDayDialog}
+        onOpenChange={setShowDayDialog}
+        date={selectedDate}
+        slots={slotsForSelectedDate}
+        defaultDay={defaultDay}
+        onApplyDefaultDay={handleApplyDefaultDay}
+        onCreateCustom={handleCreateCustom}
+      />
+
+      <ApplyDefaultDayDialog
+        open={showApplyDefaultDay}
+        onOpenChange={setShowApplyDefaultDay}
+        defaultDay={defaultDay}
+        instructorId={user?.id}
+        slotInstances={slotInstances}
+        bookings={bookings}
+        initialDate={selectedDate}
+      />
     </div>
   );
 }

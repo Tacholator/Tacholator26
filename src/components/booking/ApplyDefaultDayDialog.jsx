@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import moment from 'moment';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { base44 } from '@/api/base44Client';
@@ -11,10 +11,14 @@ import { useToast } from '@/components/ui/use-toast';
 import { generateDefaultDaySlots } from '@/lib/defaultDay';
 import DefaultDayPreview from '@/components/booking/DefaultDayPreview';
 
-export default function ApplyDefaultDayDialog({ open, onOpenChange, defaultDay, instructorId, slotInstances = [], bookings = [] }) {
-  const [date, setDate] = useState(moment().format('YYYY-MM-DD'));
+export default function ApplyDefaultDayDialog({ open, onOpenChange, defaultDay, instructorId, slotInstances = [], bookings = [], initialDate }) {
+  const [date, setDate] = useState(initialDate || moment().format('YYYY-MM-DD'));
   const queryClient = useQueryClient();
   const { toast } = useToast();
+
+  useEffect(() => {
+    if (open && initialDate) setDate(initialDate);
+  }, [open, initialDate]);
 
   const slots = useMemo(() => {
     if (!defaultDay) return [];
