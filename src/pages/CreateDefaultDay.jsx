@@ -142,7 +142,9 @@ export default function CreateDefaultDay() {
         </Link>
 
         <div className="mb-6">
-          <h1 className="text-2xl lg:text-3xl font-bold text-slate-800">Create a Default Day</h1>
+          <h1 className="text-2xl lg:text-3xl font-bold text-slate-800">
+            {savedDay ? 'Update your Default Day' : 'Create a Default Day'}
+          </h1>
           <p className="text-sm text-slate-500 mt-1">Save your standard day once, then apply it to any date from your calendar</p>
         </div>
 
@@ -264,7 +266,7 @@ export default function CreateDefaultDay() {
             ) : (
               <Save className="w-4 h-4" />
             )}
-            Create Default
+            {savedDay ? 'Save' : 'Create Default'}
           </Button>
         </div>
       </div>

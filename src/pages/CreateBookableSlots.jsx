@@ -256,7 +256,7 @@ export default function CreateBookableSlots() {
             className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-semibold text-[#071739] shadow-sm hover:border-teal-300 hover:text-teal-700 transition-colors shrink-0"
           >
             <CalendarDays className="w-4 h-4" />
-            Create a default day
+            {defaultDay ? 'Update default day' : 'Create a default day'}
           </Link>
         </div>
 
