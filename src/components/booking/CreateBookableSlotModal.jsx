@@ -304,7 +304,12 @@ export default function CreateBookableSlotModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg" onInteractOutside={(e) => e.preventDefault()} onEscapeKeyDown={(e) => e.preventDefault()}>
+      <DialogContent
+        className="max-w-lg"
+        onInteractOutside={(e) => e.preventDefault()}
+        onEscapeKeyDown={(e) => e.preventDefault()}
+        onOpenAutoFocus={lessonOnly ? (e) => e.preventDefault() : undefined}
+      >
         <DialogHeader>
           <DialogTitle>{existingSlot ? 'Edit Slot' : (lessonOnly ? 'New Bookable Slot' : 'New Slot')}</DialogTitle>
           <DialogDescription>
