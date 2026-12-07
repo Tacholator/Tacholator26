@@ -51,7 +51,8 @@ const BREAK_OPTIONS = [
 export default function CreateDefaultDay() {
   const [startTime, setStartTime] = useState('09:00');
   const [durationMinutes, setDurationMinutes] = useState(60);
-  const [lessonCount, setLessonCount] = useState(4);
+  const [lessonCountInput, setLessonCountInput] = useState('4');
+  const lessonCount = Number(lessonCountInput) || 0;
   const [gapMinutes, setGapMinutes] = useState(15);
   const [lunchEnabled, setLunchEnabled] = useState(true);
   const [lunchStart, setLunchStart] = useState('12:00');
@@ -82,7 +83,7 @@ export default function CreateDefaultDay() {
     if (savedDay.startTime) setStartTime(savedDay.startTime);
     if (savedDay.finishTime) setFinishTime(savedDay.finishTime);
     if (savedDay.durationMinutes) setDurationMinutes(savedDay.durationMinutes);
-    if (savedDay.lessonCount) setLessonCount(savedDay.lessonCount);
+    if (savedDay.lessonCount) setLessonCountInput(String(savedDay.lessonCount));
     if (savedDay.gapMinutes !== undefined && savedDay.gapMinutes !== null) setGapMinutes(savedDay.gapMinutes);
     setLunchEnabled(!!savedDay.lunchEnabled);
     if (savedDay.lunchStart) setLunchStart(savedDay.lunchStart);
@@ -193,11 +194,15 @@ export default function CreateDefaultDay() {
               <Label>Lessons per day</Label>
               <Input
                 type="number"
+                inputMode="numeric"
                 min={1}
                 max={12}
-                value={lessonCount}
-                onChange={(e) => setLessonCount(Math.max(1, Number(e.target.value) || 1))}
+                value={lessonCountInput}
+                onChange={(e) => setLessonCountInput(e.target.value.replace(/[^0-9]/g, ''))}
               />
+              {lessonCount < 1 && (
+                <p className="text-xs text-rose-600">Enter at least one lesson.</p>
+              )}
             </div>
           </div>
 
@@ -258,7 +263,7 @@ export default function CreateDefaultDay() {
 
           <Button
             onClick={() => saveMutation.mutate()}
-            disabled={slots.length === 0 || saveMutation.isPending || !user?.id}
+            disabled={lessonCount < 1 || slots.length === 0 || saveMutation.isPending || !user?.id}
             className="w-full bg-[#071739] hover:bg-[#0e2a5a] text-white gap-2"
           >
             {saveMutation.isPending ? (
