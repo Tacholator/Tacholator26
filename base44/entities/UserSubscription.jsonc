@@ -123,6 +123,10 @@
       "type": "string",
       "description": "Raw status reported by the provider. Deliberately not an enum, so an unrecognised status is stored and refused rather than coerced into a known one."
     },
+    "providerGivesAccess": {
+      "type": "boolean",
+      "description": "Explicit access evidence from the billing provider. False denies native entitlement access. Missing evidence does not override previously verified access information."
+    },
     "lastVerifiedAt": {
       "type": "string",
       "format": "date-time",
@@ -146,6 +150,11 @@
       "type": "string",
       "format": "date-time",
       "description": "Verified end of paid access as reported by the provider"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Subscription revision used for atomic conditional updates. Missing values identify records requiring controlled version initialisation."
     }
   },
   "required": [
