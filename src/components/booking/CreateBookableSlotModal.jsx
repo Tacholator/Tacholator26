@@ -102,7 +102,10 @@ export default function CreateBookableSlotModal({
 
   // Reset to the requested default tab whenever the modal opens
   useEffect(() => {
-    if (open) setSlotType(lessonOnly ? 'lesson' : defaultSlotType);
+    if (open) {
+      setSlotType(lessonOnly ? 'lesson' : defaultSlotType);
+      if (lessonOnly) setLessonMode('bookable');
+    }
   }, [open, defaultSlotType, lessonOnly]);
 
   // Apply defaults (lesson mode, pupil, pickup) when modal opens without a slotDateTime
@@ -439,7 +442,7 @@ export default function CreateBookableSlotModal({
           </div>
         ) : (
           <div className="space-y-4 py-4">
-            {!existingSlot && (
+            {!existingSlot && !lessonOnly && (
               <div className="flex items-center justify-center gap-2 p-1 bg-slate-100 rounded-full w-fit mx-auto">
                 <button
                   type="button"
