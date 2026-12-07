@@ -210,7 +210,7 @@ export default function CreateBookableSlotModal({
       setPersonalDuration(60);
       setPersonalRepeat('none');
       setPersonalColor(COLOR_OPTIONS[0].value);
-      setSlotType('personal');
+      setSlotType(defaultSlotType);
       setLessonMode('bookable');
       setSelectedPupilId('');
       setPickupLocation('');

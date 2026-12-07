@@ -21,6 +21,7 @@ import { useInstructorSubscription } from '@/hooks/useInstructorSubscription';
 import SlotsMonthCalendar from '@/components/booking/SlotsMonthCalendar';
 import DaySlotsDialog from '@/components/booking/DaySlotsDialog';
 import ApplyDefaultDayDialog from '@/components/booking/ApplyDefaultDayDialog';
+import CreateBookableSlotModal from '@/components/booking/CreateBookableSlotModal';
 
 const DAYS = [
   { value: 'mon', label: 'Mon' },
@@ -69,6 +70,8 @@ export default function CreateBookableSlots() {
   const [selectedDate, setSelectedDate] = useState(null);
   const [showDayDialog, setShowDayDialog] = useState(false);
   const [showApplyDefaultDay, setShowApplyDefaultDay] = useState(false);
+  const [showNewSlotModal, setShowNewSlotModal] = useState(false);
+  const [newSlotDateTime, setNewSlotDateTime] = useState(null);
 
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -247,11 +250,23 @@ export default function CreateBookableSlots() {
   };
 
   const handleCreateCustom = () => {
-    setStartDate(selectedDate);
+    setNewSlotDateTime(`${selectedDate} 09:00`);
     setShowDayDialog(false);
-    setTimeout(() => {
-      document.getElementById('slot-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 100);
+    setShowNewSlotModal(true);
+  };
+
+  const handleSaveCustomSlot = (data) => {
+    const duration = moment(data.endTime, 'HH:mm').diff(moment(data.startTime, 'HH:mm'), 'minutes');
+    createSlotsMutation.mutate({
+      startDate: data.startDate,
+      startTime: data.startTime,
+      duration: duration > 0 ? duration : lessonDuration,
+      repeatWeekly: data.repeatWeekly,
+      selectedDays: data.selectedDays,
+      stopDate: data.stopDate
+    }, {
+      onSuccess: () => setShowNewSlotModal(false)
+    });
   };
 
   const canPublish = !!startDate
@@ -432,6 +447,17 @@ export default function CreateBookableSlots() {
         slotInstances={slotInstances}
         bookings={bookings}
         initialDate={selectedDate}
+      />
+
+      <CreateBookableSlotModal
+        open={showNewSlotModal}
+        defaultSlotType="lesson"
+        onOpenChange={setShowNewSlotModal}
+        onSave={handleSaveCustomSlot}
+        isSaving={createSlotsMutation.isPending}
+        requireSubscription={!hasValidSub}
+        slotDateTime={newSlotDateTime}
+        slotInstances={slotInstances}
       />
     </div>
   );
