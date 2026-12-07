@@ -257,6 +257,7 @@ export default function CreateBookableSlots() {
           slotInstances={slotInstances}
           bookings={bookings}
           pupils={pupils}
+          onDayClick={openDay}
           onSlotClick={handleCalendarItemClick}
           onBookingClick={handleCalendarItemClick}
           onCreateSlot={handleCalendarCreateSlot}

@@ -105,6 +105,7 @@ export default function InstructorMonthCalendar({
   onBookingClick,
   onPersonalEventClick,
   onCreateSlot,
+  onDayClick,
 }) {
   const [currentDate, setCurrentDate] = useState(moment());
   const [selectedDate, setSelectedDate] = useState(null);
@@ -357,12 +358,16 @@ export default function InstructorMonthCalendar({
             <button
               key={key}
               type="button"
-              disabled={!inMonth || !hasActivity}
-              onClick={() => hasActivity && setSelectedDate(day.clone())}
+              disabled={!inMonth}
+              onClick={() => {
+                if (!inMonth) return;
+                if (onDayClick) onDayClick(day.clone());
+                else if (hasActivity) setSelectedDate(day.clone());
+              }}
               className={[
                 'relative flex flex-col items-center justify-center rounded-lg border min-h-[3.5rem] sm:min-h-[4.5rem] transition-all',
                 inMonth ? 'bg-white' : 'bg-slate-50/60',
-                hasActivity ? 'hover:border-emerald-400 hover:shadow-sm cursor-pointer' : 'cursor-default',
+                inMonth ? 'hover:border-emerald-400 hover:shadow-sm cursor-pointer' : 'cursor-default',
                 isToday ? 'border-[#F7B602] ring-1 ring-[#F7B602]/40' : 'border-slate-100',
                 !inMonth && 'opacity-40',
               ].join(' ')}
