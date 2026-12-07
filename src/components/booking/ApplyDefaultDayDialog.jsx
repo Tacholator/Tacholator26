@@ -95,10 +95,17 @@ export default function ApplyDefaultDayDialog({ open, onOpenChange, defaultDay, 
           </p>
         ) : (
           <div className="space-y-4">
-            <div className="space-y-2">
-              <Label>Apply to day</Label>
-              <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-            </div>
+            {initialDate ? (
+              <div className="flex items-center justify-between rounded-lg border border-slate-100 bg-slate-50 px-3 py-2">
+                <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Applying to</span>
+                <span className="text-sm font-semibold text-slate-800">{moment(date).format('dddd D MMMM YYYY')}</span>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <Label>Apply to day</Label>
+                <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+              </div>
+            )}
 
             <DefaultDayPreview
               slots={slots}
