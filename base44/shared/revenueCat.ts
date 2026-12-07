@@ -172,6 +172,36 @@ const APPLE_PRODUCTS: Record<string, { billingPeriod: 'monthly' | 'yearly' }> = 
   'com.tacholator.app.instructorpro.yearly': { billingPeriod: 'yearly' }
 };
 
+// Verified RevenueCat V2 product mappings for the Apple application.
+const APPLE_REVENUECAT_PRODUCT_IDS: Record<string, string> = {
+  'prod06b0edbc6a': 'com.tacholator.app.instructorpro.monthly',
+  'prod4fb29abc46': 'com.tacholator.app.instructorpro.yearly'
+};
+
+function resolveStoreProductIdentifier(raw: any): string | null {
+  const embedded = text(raw?.product?.store_identifier);
+  const productId = text(raw?.product_id);
+  const store = normalizeStore(raw?.store ?? raw?.store_id);
+
+  if (store !== 'app_store') {
+    return embedded ?? productId;
+  }
+
+  const mapped = productId &&
+    Object.prototype.hasOwnProperty.call(
+      APPLE_REVENUECAT_PRODUCT_IDS, productId
+    )
+    ? APPLE_REVENUECAT_PRODUCT_IDS[productId]
+    : null;
+
+  if (embedded && productId) {
+    if (mapped && mapped !== embedded) return null;
+    if (!mapped && productId !== embedded) return null;
+  }
+
+  return mapped ?? embedded ?? productId;
+}
+
 export const GOOGLE_PLAY_ENABLED = false;
 
 const GOOGLE_PRODUCTS: Record<string, { billingPeriod: 'monthly' | 'yearly' }> = {};
@@ -284,6 +314,7 @@ export interface VerifiedSubscription {
   providerProductId: string;
   environment: RcEnvironment;
   providerStatus: string;
+  providerGivesAccess?: boolean;
   status: LocalStatus;
   billingPeriod: 'monthly' | 'yearly';
   currentPeriodStartAt: string | null;
@@ -307,7 +338,7 @@ function text(value: unknown): string | null {
 export function normalizeSubscription(raw: any): VerifiedSubscription | null {
   if (!raw || typeof raw !== 'object') return null;
 
-  const providerProductId = text(raw?.product?.store_identifier) ?? text(raw?.product_id);
+  const providerProductId = resolveStoreProductIdentifier(raw);
   const plan = resolvePlan(providerProductId, raw?.store ?? raw?.store_id);
   if (!plan || !providerProductId) return null;
 
@@ -321,9 +352,14 @@ export function normalizeSubscription(raw: any): VerifiedSubscription | null {
 
   const { providerStatus, status } = mapProviderStatus(plan.provider, raw?.status);
 
-  const currentPeriodStartAt = parseTimestamp(raw?.current_period_start_at ?? raw?.starts_at);
+  const providerGivesAccess =
+    Object.prototype.hasOwnProperty.call(raw, 'gives_access')
+      ? raw.gives_access === true
+      : undefined;
+
+  const currentPeriodStartAt = parseTimestamp(raw?.current_period_starts_at ?? raw?.current_period_start_at ?? raw?.starts_at);
   const currentPeriodEndAt = parseTimestamp(
-    raw?.current_period_end_at ?? raw?.expires_at ?? raw?.ends_at
+    raw?.current_period_ends_at ?? raw?.current_period_end_at ?? raw?.expires_at ?? raw?.ends_at
   );
 
   const autoRenewal = text(raw?.auto_renewal_status)?.toLowerCase();
@@ -342,13 +378,16 @@ export function normalizeSubscription(raw: any): VerifiedSubscription | null {
     providerProductId,
     environment,
     providerStatus,
+    ...(providerGivesAccess !== undefined
+      ? { providerGivesAccess }
+      : {}),
     status,
     billingPeriod: plan.billingPeriod,
     currentPeriodStartAt,
     currentPeriodEndAt,
     // Access is always bounded by the provider's own period end, so a scheduled
     // cancellation keeps its paid time and a lapsed period cannot run on.
-    entitlementEndAt: parseTimestamp(raw?.current_period_end_at ?? raw?.expires_at ?? raw?.ends_at),
+    entitlementEndAt: parseTimestamp(raw?.current_period_ends_at ?? raw?.current_period_end_at ?? raw?.expires_at ?? raw?.ends_at),
     cancelAtPeriodEnd,
     cancelledAt: cancelAtPeriodEnd ? parseTimestamp(raw?.cancelled_at) : null,
     trialEndAt,
@@ -405,7 +444,7 @@ export function classifySubscription(
   }
 
   const productId =
-    text(raw?.product?.store_identifier) ?? text(raw.product_id);
+    resolveStoreProductIdentifier(raw);
 
   if (!productId) {
     return { kind: 'rejected', reason: 'missing_product' };
@@ -954,6 +993,11 @@ export function buildSubscriptionRecord(
     lastVerifiedAt: meta.verifiedAt,
     cancelAtPeriodEnd: subscription.cancelAtPeriodEnd
   };
+
+  if (subscription.providerGivesAccess !== undefined) {
+    payload.providerGivesAccess =
+      subscription.providerGivesAccess === true;
+  }
 
   if (subscription.currentPeriodStartAt) payload.currentPeriodStartAt = subscription.currentPeriodStartAt;
   if (subscription.currentPeriodEndAt) payload.currentPeriodEndAt = subscription.currentPeriodEndAt;
