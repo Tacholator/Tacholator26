@@ -14,6 +14,7 @@ export const generateDefaultDaySlots = ({
   lunchEnabled,
   lunchStart,
   lunchDurationMinutes,
+  gapMinutes,
   finishTime
 }) => {
   const slots = [];
@@ -52,7 +53,7 @@ export const generateDefaultDaySlots = ({
       endAtUtc: endAt.utc().format()
     });
 
-    cursor = end;
+    cursor = end.clone().add(gapMinutes || 0, 'minutes');
   }
 
   return slots;

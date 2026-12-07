@@ -1,7 +1,7 @@
 import React from 'react';
 import { Clock, Utensils } from 'lucide-react';
 
-export default function DefaultDayPreview({ slots, requestedCount, lunchEnabled, lunchStart, lunchEnd }) {
+export default function DefaultDayPreview({ slots, requestedCount, lunchEnabled, lunchStart, lunchEnd, gapMinutes }) {
   if (slots.length === 0) {
     return (
       <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-4 text-sm text-slate-500">
@@ -36,6 +36,12 @@ export default function DefaultDayPreview({ slots, requestedCount, lunchEnabled,
           <Utensils className="w-3.5 h-3.5 shrink-0" />
           Lunch break {lunchStart} – {lunchEnd}
         </div>
+      )}
+
+      {gapMinutes > 0 && (
+        <p className="text-xs text-slate-500">
+          {gapMinutes} minute gap between lessons for planning and travel
+        </p>
       )}
 
       {slots.length < requestedCount && (

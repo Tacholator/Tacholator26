@@ -31,6 +31,15 @@ const DURATION_OPTIONS = [
   { value: 240, label: '4 hours' }
 ];
 
+const GAP_OPTIONS = [
+  { value: 0, label: 'No gap' },
+  { value: 10, label: '10 minutes' },
+  { value: 15, label: '15 minutes' },
+  { value: 20, label: '20 minutes' },
+  { value: 30, label: '30 minutes' },
+  { value: 45, label: '45 minutes' }
+];
+
 const BREAK_OPTIONS = [
   { value: 15, label: '15 minutes' },
   { value: 30, label: '30 minutes' },
@@ -44,6 +53,7 @@ export default function CreateDefaultDay() {
   const [startTime, setStartTime] = useState('09:00');
   const [durationMinutes, setDurationMinutes] = useState(60);
   const [lessonCount, setLessonCount] = useState(4);
+  const [gapMinutes, setGapMinutes] = useState(15);
   const [lunchEnabled, setLunchEnabled] = useState(true);
   const [lunchStart, setLunchStart] = useState('12:00');
   const [lunchDuration, setLunchDuration] = useState(60);
@@ -80,8 +90,9 @@ export default function CreateDefaultDay() {
     lunchEnabled,
     lunchStart,
     lunchDurationMinutes: lunchDuration,
+    gapMinutes,
     finishTime
-  }), [date, startTime, durationMinutes, lessonCount, lunchEnabled, lunchStart, lunchDuration, finishTime]);
+  }), [date, startTime, durationMinutes, lessonCount, lunchEnabled, lunchStart, lunchDuration, gapMinutes, finishTime]);
 
   const lunchEnd = lunchEnabled
     ? moment(`2000-01-01 ${lunchStart}`, 'YYYY-MM-DD HH:mm').add(lunchDuration, 'minutes').format('HH:mm')
@@ -207,6 +218,21 @@ export default function CreateDefaultDay() {
             </div>
           </div>
 
+          <div className="space-y-2">
+            <Label>Gap between lessons</Label>
+            <Select value={String(gapMinutes)} onValueChange={(v) => setGapMinutes(Number(v))}>
+              <SelectTrigger className="w-full">
+                <SelectValue placeholder="Gap" />
+              </SelectTrigger>
+              <SelectContent>
+                {GAP_OPTIONS.map(opt => (
+                  <SelectItem key={opt.value} value={String(opt.value)}>{opt.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-slate-500">Time kept free between pupils for planning and travel</p>
+          </div>
+
           <div className="flex items-center gap-3 p-3 bg-slate-50 rounded-lg">
             <Switch checked={lunchEnabled} onCheckedChange={setLunchEnabled} />
             <Label className="font-medium">Lunch break</Label>
@@ -241,6 +267,7 @@ export default function CreateDefaultDay() {
               lunchEnabled={lunchEnabled}
               lunchStart={lunchStart}
               lunchEnd={lunchEnd}
+              gapMinutes={gapMinutes}
             />
           </div>
 
