@@ -57,6 +57,7 @@ import PendingBookingRequests from './pages/PendingBookingRequests';
 import InstructorTopicAssignment from './pages/InstructorTopicAssignment';
 import Account from './pages/Account';
 import CreateBookableSlots from './pages/CreateBookableSlots';
+import CreateDefaultDay from './pages/CreateDefaultDay';
 
 const { Pages, Layout, mainPage } = pagesConfig;
 const mainPageKey = mainPage ?? Object.keys(Pages)[0];
@@ -341,6 +342,11 @@ const AuthenticatedApp = () => {
       <Route path="/CreateBookableSlots" element={
         <LayoutWrapper currentPageName="CreateBookableSlots">
           <CreateBookableSlots />
+        </LayoutWrapper>
+      } />
+      <Route path="/CreateDefaultDay" element={
+        <LayoutWrapper currentPageName="CreateBookableSlots">
+          <CreateDefaultDay />
         </LayoutWrapper>
       } />
       <Route path="*" element={<PageNotFound />} />
