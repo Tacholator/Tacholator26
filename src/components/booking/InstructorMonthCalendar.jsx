@@ -101,6 +101,7 @@ export default function InstructorMonthCalendar({
   bookings = [],
   pupils = [],
   personalEvents = [],
+  rules = [],
   onSlotClick,
   onBookingClick,
   onPersonalEventClick,
@@ -190,6 +191,35 @@ export default function InstructorMonthCalendar({
     });
     return map;
   }, [personalEvents, weeks]);
+
+  // Map of 'YYYY-MM-DD' -> true for days the instructor has closed for the whole day.
+  // Full-day closures are stored as closed rules running 00:00–23:59, either as a
+  // one-off date (specificDate) or a weekly repeat from startDate.
+  const closedDates = useMemo(() => {
+    const set = new Set();
+    const closures = rules.filter(r =>
+      r.ruleType === 'closed'
+      && r.startTimeLocal === '00:00'
+      && (!r.endTimeLocal || r.endTimeLocal === '23:59' || r.endTimeLocal === '00:00')
+    );
+    if (closures.length === 0) return set;
+    weeks.flat().forEach(day => {
+      const key = day.format('YYYY-MM-DD');
+      const weekday = day.format('ddd').toLowerCase();
+      const closed = closures.some(rule => {
+        if ((rule.excludeDates || []).includes(key)) return false;
+        if (rule.isRecurring) {
+          if (!(rule.daysOfWeek || []).includes(weekday)) return false;
+          if (rule.startDate && day.isBefore(moment(rule.startDate), 'day')) return false;
+          if (rule.endDate && day.isAfter(moment(rule.endDate), 'day')) return false;
+          return true;
+        }
+        return rule.specificDate === key;
+      });
+      if (closed) set.add(key);
+    });
+    return set;
+  }, [rules, weeks]);
 
   const selectedKey = selectedDate ? selectedDate.format('YYYY-MM-DD') : null;
   const daySlots = selectedKey ? availableByDate[selectedKey] || [] : [];
@@ -354,21 +384,26 @@ export default function InstructorMonthCalendar({
           const dayBookingsCount = inMonth ? (bookingsByDate[key]?.length || 0) : 0;
           const pendingCount = inMonth ? (bookingsByDate[key]?.filter(b => b.status === 'reserved_pending_instructor').length || 0) : 0;
           const hasActivity = inMonth && (slotCount > 0 || dayBookingsCount > 0);
+          const isClosed = inMonth && closedDates.has(key);
           return (
             <button
               key={key}
               type="button"
               disabled={!inMonth}
+              title={isClosed ? 'Closed' : undefined}
               onClick={() => {
                 if (!inMonth) return;
                 if (onDayClick) onDayClick(day.clone());
                 else if (hasActivity) setSelectedDate(day.clone());
               }}
+              style={isClosed ? {
+                backgroundImage: 'repeating-linear-gradient(45deg, rgba(248,113,113,0.35) 0, rgba(248,113,113,0.35) 2px, transparent 2px, transparent 8px)'
+              } : undefined}
               className={[
                 'relative flex flex-col items-center justify-center rounded-lg border min-h-[3.5rem] sm:min-h-[4.5rem] transition-all',
-                inMonth ? 'bg-white' : 'bg-slate-50/60',
+                inMonth ? (isClosed ? 'bg-rose-50' : 'bg-white') : 'bg-slate-50/60',
                 inMonth ? 'hover:border-emerald-400 hover:shadow-sm cursor-pointer' : 'cursor-default',
-                isToday ? 'border-[#F7B602] ring-1 ring-[#F7B602]/40' : 'border-slate-100',
+                isToday ? 'border-[#F7B602] ring-1 ring-[#F7B602]/40' : (isClosed ? 'border-rose-200' : 'border-slate-100'),
                 !inMonth && 'opacity-40',
               ].join(' ')}
             >
@@ -424,6 +459,13 @@ export default function InstructorMonthCalendar({
             <div className="flex items-center gap-1.5">
               <span className="inline-flex items-center justify-center min-w-[1.4rem] h-5 px-1 rounded-full text-[11px] font-bold bg-amber-500 text-white">{totalPending}</span>
               <span>Pending request</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span
+                className="inline-block w-5 h-5 rounded border border-rose-200 bg-rose-50"
+                style={{ backgroundImage: 'repeating-linear-gradient(45deg, rgba(248,113,113,0.35) 0, rgba(248,113,113,0.35) 2px, transparent 2px, transparent 8px)' }}
+              />
+              <span>Closed</span>
             </div>
           </div>
         );

@@ -1179,6 +1179,7 @@ export default function Calendar() {
             bookings={bookings}
             pupils={pupils}
             personalEvents={calendarEvents}
+            rules={rules}
             onSlotClick={(_, slotInstance) => {
               setSelectedSlotInstance(slotInstance);
               setShowSlotDetailsModal(true);

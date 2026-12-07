@@ -48,6 +48,12 @@ export default function CreateBookableSlots() {
     enabled: !!user?.id
   });
 
+  const { data: calendarRules = [] } = useQuery({
+    queryKey: ['calendarRules', user?.id],
+    queryFn: () => base44.entities.CalendarRule.filter({ instructorId: user.id }),
+    enabled: !!user?.id
+  });
+
   const { data: defaultDays = [] } = useQuery({
     queryKey: ['defaultDay', user?.id],
     queryFn: () => base44.entities.DefaultDay.filter({ instructorId: user.id }),
@@ -279,6 +285,7 @@ export default function CreateBookableSlots() {
           slotInstances={slotInstances}
           bookings={bookings}
           pupils={pupils}
+          rules={calendarRules}
           onDayClick={openDay}
           onSlotClick={handleCalendarItemClick}
           onBookingClick={handleCalendarItemClick}
