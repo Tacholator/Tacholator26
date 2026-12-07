@@ -6,7 +6,7 @@ import moment from 'moment';
 import { ArrowLeft, CalendarDays, Lock, Zap } from 'lucide-react';
 import { useToast } from '@/components/ui/use-toast';
 import { useInstructorSubscription } from '@/hooks/useInstructorSubscription';
-import SlotsMonthCalendar from '@/components/booking/SlotsMonthCalendar';
+import InstructorMonthCalendar from '@/components/booking/InstructorMonthCalendar';
 import DaySlotsDialog from '@/components/booking/DaySlotsDialog';
 import ApplyDefaultDayDialog from '@/components/booking/ApplyDefaultDayDialog';
 import CreateBookableSlotModal from '@/components/booking/CreateBookableSlotModal';
@@ -50,15 +50,11 @@ export default function CreateBookableSlots() {
 
   const defaultDay = defaultDays[0];
 
-  const availableCounts = useMemo(() => {
-    const counts = {};
-    slotInstances.forEach(slot => {
-      if (slot.status !== 'available') return;
-      const key = moment(slot.startAtUtc).local().format('YYYY-MM-DD');
-      counts[key] = (counts[key] || 0) + 1;
-    });
-    return counts;
-  }, [slotInstances]);
+  const { data: pupils = [] } = useQuery({
+    queryKey: ['pupils', user?.id],
+    queryFn: () => base44.entities.Pupil.filter({ instructorId: user.id }),
+    enabled: !!user?.id
+  });
 
   const slotsForSelectedDate = useMemo(() => {
     if (!selectedDate) return [];
@@ -178,9 +174,18 @@ export default function CreateBookableSlots() {
     }
   });
 
-  const handleSelectDay = (dateStr) => {
-    setSelectedDate(dateStr);
+  const openDay = (dateMoment) => {
+    setSelectedDate(dateMoment.format('YYYY-MM-DD'));
     setShowDayDialog(true);
+  };
+
+  const handleCalendarItemClick = (item) => {
+    openDay(moment(item.startAtUtc).local());
+  };
+
+  const handleCalendarCreateSlot = (isoDateTime) => {
+    setNewSlotDateTime(moment(isoDateTime).format('YYYY-MM-DD HH:mm'));
+    setShowNewSlotModal(true);
   };
 
   const handleApplyDefaultDay = () => {
@@ -210,7 +215,7 @@ export default function CreateBookableSlots() {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 via-white to-teal-50/30 p-4 lg:p-8 pb-24 lg:pb-8">
-      <div className="max-w-2xl mx-auto">
+      <div className="max-w-5xl mx-auto">
         <Link
           to="/Calendar"
           className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-500 hover:text-[#071739] transition-colors mb-4"
@@ -248,13 +253,14 @@ export default function CreateBookableSlots() {
           </div>
         )}
 
-        <div className="bg-white rounded-2xl border border-slate-100 shadow-sm p-4 mb-4">
-          <SlotsMonthCalendar
-            counts={availableCounts}
-            selectedDate={selectedDate}
-            onSelectDay={handleSelectDay}
-          />
-        </div>
+        <InstructorMonthCalendar
+          slotInstances={slotInstances}
+          bookings={bookings}
+          pupils={pupils}
+          onSlotClick={handleCalendarItemClick}
+          onBookingClick={handleCalendarItemClick}
+          onCreateSlot={handleCalendarCreateSlot}
+        />
 
       </div>
 
