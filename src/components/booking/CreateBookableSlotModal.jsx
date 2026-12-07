@@ -54,6 +54,7 @@ export default function CreateBookableSlotModal({
   slotInstances = [],
   requireSubscription = false,
   defaultSlotType = 'personal',
+  lessonOnly = false,
   defaultLessonMode = 'bookable',
   defaultPupilId = '',
   defaultPickupLocation = ''
@@ -101,8 +102,8 @@ export default function CreateBookableSlotModal({
 
   // Reset to the requested default tab whenever the modal opens
   useEffect(() => {
-    if (open) setSlotType(defaultSlotType);
-  }, [open, defaultSlotType]);
+    if (open) setSlotType(lessonOnly ? 'lesson' : defaultSlotType);
+  }, [open, defaultSlotType, lessonOnly]);
 
   // Apply defaults (lesson mode, pupil, pickup) when modal opens without a slotDateTime
   useEffect(() => {
@@ -302,36 +303,42 @@ export default function CreateBookableSlotModal({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg" onInteractOutside={(e) => e.preventDefault()} onEscapeKeyDown={(e) => e.preventDefault()}>
         <DialogHeader>
-          <DialogTitle>{existingSlot ? 'Edit Slot' : 'New Slot'}</DialogTitle>
+          <DialogTitle>{existingSlot ? 'Edit Slot' : (lessonOnly ? 'New Bookable Slot' : 'New Slot')}</DialogTitle>
           <DialogDescription>
-            {existingSlot ? 'Update the time slot details' : 'Create a personal event or bookable lesson slot'}
+            {existingSlot
+              ? 'Update the time slot details'
+              : lessonOnly
+                ? 'Publish a lesson time that pupils can book'
+                : 'Create a personal event or bookable lesson slot'}
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex items-center justify-center gap-2 p-1 bg-slate-100 rounded-full w-fit mx-auto">
-          <button
-            type="button"
-            onClick={() => setSlotType('personal')}
-            className={`px-6 py-1.5 text-sm font-semibold rounded-full transition-colors ${
-              slotType === 'personal'
-                ? 'bg-[#F7B602] text-[#071739]'
-                : 'text-slate-500 hover:text-slate-700'
-            }`}
-          >
-            Personal
-          </button>
-          <button
-            type="button"
-            onClick={() => setSlotType('lesson')}
-            className={`px-6 py-1.5 text-sm font-semibold rounded-full transition-colors ${
-              slotType === 'lesson'
-                ? 'bg-[#F7B602] text-[#071739]'
-                : 'text-slate-500 hover:text-slate-700'
-            }`}
-          >
-            Lesson
-          </button>
-        </div>
+        {!lessonOnly && (
+          <div className="flex items-center justify-center gap-2 p-1 bg-slate-100 rounded-full w-fit mx-auto">
+            <button
+              type="button"
+              onClick={() => setSlotType('personal')}
+              className={`px-6 py-1.5 text-sm font-semibold rounded-full transition-colors ${
+                slotType === 'personal'
+                  ? 'bg-[#F7B602] text-[#071739]'
+                  : 'text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              Personal
+            </button>
+            <button
+              type="button"
+              onClick={() => setSlotType('lesson')}
+              className={`px-6 py-1.5 text-sm font-semibold rounded-full transition-colors ${
+                slotType === 'lesson'
+                  ? 'bg-[#F7B602] text-[#071739]'
+                  : 'text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              Lesson
+            </button>
+          </div>
+        )}
 
         {requireSubscription && (
           <div className="mt-4 bg-amber-50 border border-amber-200 rounded-xl p-3 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">

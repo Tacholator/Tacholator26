@@ -312,6 +312,7 @@ export default function CreateBookableSlots() {
       <CreateBookableSlotModal
         open={showNewSlotModal}
         defaultSlotType="lesson"
+        lessonOnly
         onOpenChange={setShowNewSlotModal}
         onSave={handleSaveCustomSlot}
         isSaving={createSlotsMutation.isPending}
