@@ -215,6 +215,10 @@ export default function Calendar24Hour({
       // both would make them overlap and split into side-by-side columns.
       slotInstances.forEach(si => {
         if (si.status !== 'available' && si.status !== 'blocked') return;
+        // Available slots that have already started are no longer bookable —
+        // the month view and the learner booking page both hide them, so the
+        // week/day grid must not paint them as free time either.
+        if (si.status === 'available' && !moment(si.startAtUtc).isAfter(moment())) return;
         const bs = moment(si.startAtUtc).local();
         const be = moment(si.endAtUtc).local();
         if (!bs.isSame(day, 'day') && !(bs.isBefore(day.clone().endOf('day')) && be.isAfter(dayStart))) return;
