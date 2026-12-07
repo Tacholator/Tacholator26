@@ -3,19 +3,7 @@ import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { base44 } from '@/api/base44Client';
 import moment from 'moment';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Switch } from '@/components/ui/switch';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
-import { TimePicker } from '@/components/ui/TimePicker';
-import { ArrowLeft, CalendarDays, CalendarPlus, Loader2, Lock, Zap } from 'lucide-react';
+import { ArrowLeft, CalendarDays, Lock, Zap } from 'lucide-react';
 import { useToast } from '@/components/ui/use-toast';
 import { useInstructorSubscription } from '@/hooks/useInstructorSubscription';
 import SlotsMonthCalendar from '@/components/booking/SlotsMonthCalendar';
@@ -23,50 +11,7 @@ import DaySlotsDialog from '@/components/booking/DaySlotsDialog';
 import ApplyDefaultDayDialog from '@/components/booking/ApplyDefaultDayDialog';
 import CreateBookableSlotModal from '@/components/booking/CreateBookableSlotModal';
 
-const DAYS = [
-  { value: 'mon', label: 'Mon' },
-  { value: 'tue', label: 'Tue' },
-  { value: 'wed', label: 'Wed' },
-  { value: 'thu', label: 'Thu' },
-  { value: 'fri', label: 'Fri' },
-  { value: 'sat', label: 'Sat' },
-  { value: 'sun', label: 'Sun' }
-];
-
-const DURATION_OPTIONS = [
-  { value: 30, label: '30 minutes' },
-  { value: 60, label: '1 hour' },
-  { value: 90, label: '1.5 hours' },
-  { value: 120, label: '2 hours' },
-  { value: 180, label: '3 hours' },
-  { value: 240, label: '4 hours' }
-];
-
-const snapTo15 = (t) => {
-  if (!t || !/^\d{1,2}:\d{2}$/.test(t)) return t;
-  const [h, m] = t.split(':').map(Number);
-  let hour = h;
-  let min = Math.round(m / 15) * 15;
-  if (min === 60) { min = 0; hour = (hour + 1) % 24; }
-  return `${String(hour).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
-};
-
-const initialStart = (() => {
-  const now = moment();
-  now.minutes(Math.floor(now.minutes() / 15) * 15);
-  now.seconds(0);
-  now.milliseconds(0);
-  return now;
-})();
-
 export default function CreateBookableSlots() {
-  const [startDate, setStartDate] = useState(initialStart.format('YYYY-MM-DD'));
-  const [startTime, setStartTimeRaw] = useState(initialStart.format('HH:mm'));
-  const setStartTime = (t) => setStartTimeRaw(snapTo15(t));
-  const [lessonDuration, setLessonDuration] = useState(60);
-  const [repeatWeekly, setRepeatWeekly] = useState(false);
-  const [selectedDays, setSelectedDays] = useState([initialStart.format('ddd').toLowerCase()]);
-  const [stopDate, setStopDate] = useState('');
   const [selectedDate, setSelectedDate] = useState(null);
   const [showDayDialog, setShowDayDialog] = useState(false);
   const [showApplyDefaultDay, setShowApplyDefaultDay] = useState(false);
@@ -233,12 +178,6 @@ export default function CreateBookableSlots() {
     }
   });
 
-  const handleDayToggle = (day) => {
-    setSelectedDays(prev =>
-      prev.includes(day) ? prev.filter(d => d !== day) : [...prev, day]
-    );
-  };
-
   const handleSelectDay = (dateStr) => {
     setSelectedDate(dateStr);
     setShowDayDialog(true);
@@ -260,7 +199,7 @@ export default function CreateBookableSlots() {
     createSlotsMutation.mutate({
       startDate: data.startDate,
       startTime: data.startTime,
-      duration: duration > 0 ? duration : lessonDuration,
+      duration: duration > 0 ? duration : 60,
       repeatWeekly: data.repeatWeekly,
       selectedDays: data.selectedDays,
       stopDate: data.stopDate
@@ -268,27 +207,6 @@ export default function CreateBookableSlots() {
       onSuccess: () => setShowNewSlotModal(false)
     });
   };
-
-  const canPublish = !!startDate
-    && !!startTime
-    && !!lessonDuration
-    && (!repeatWeekly || selectedDays.length > 0);
-
-  const handlePublish = () => {
-    if (!canPublish) return;
-    createSlotsMutation.mutate({
-      startDate,
-      startTime,
-      duration: lessonDuration,
-      repeatWeekly,
-      selectedDays,
-      stopDate: stopDate || null
-    });
-  };
-
-  const endTimeLabel = moment(`${startDate} ${startTime}`, 'YYYY-MM-DD HH:mm')
-    .add(lessonDuration, 'minutes')
-    .format('HH:mm');
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 via-white to-teal-50/30 p-4 lg:p-8 pb-24 lg:pb-8">
@@ -338,95 +256,6 @@ export default function CreateBookableSlots() {
           />
         </div>
 
-        <div id="slot-form" className="bg-white rounded-2xl border border-slate-100 shadow-sm p-5 space-y-5">
-          <div className="space-y-2">
-            <Label>Start date</Label>
-            <Input
-              type="date"
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-            />
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-2">
-              <Label>Start time</Label>
-              <TimePicker
-                value={startTime}
-                onChange={setStartTime}
-                placeholder="Select time"
-              />
-            </div>
-            <div className="space-y-2">
-              <Label>Duration</Label>
-              <Select value={String(lessonDuration)} onValueChange={(v) => setLessonDuration(Number(v))}>
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Select duration" />
-                </SelectTrigger>
-                <SelectContent>
-                  {DURATION_OPTIONS.map(opt => (
-                    <SelectItem key={opt.value} value={String(opt.value)}>{opt.label}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-
-          <p className="text-xs text-slate-500">
-            Slot runs {startTime} to {endTimeLabel}
-          </p>
-
-          <div className="flex items-center gap-3 p-3 bg-slate-50 rounded-lg">
-            <Switch checked={repeatWeekly} onCheckedChange={setRepeatWeekly} />
-            <Label className="font-medium">Repeat weekly</Label>
-          </div>
-
-          {repeatWeekly && (
-            <>
-              <div className="space-y-2">
-                <Label>Repeat on</Label>
-                <div className="flex flex-wrap gap-2">
-                  {DAYS.map(day => (
-                    <button
-                      key={day.value}
-                      type="button"
-                      onClick={() => handleDayToggle(day.value)}
-                      className={`px-3 py-2 rounded-lg border-2 text-sm font-medium transition-colors ${
-                        selectedDays.includes(day.value)
-                          ? 'border-teal-600 bg-teal-50 text-teal-700'
-                          : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
-                      }`}
-                    >
-                      {day.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <Label>Stop date (optional)</Label>
-                <Input
-                  type="date"
-                  value={stopDate}
-                  onChange={(e) => setStopDate(e.target.value)}
-                />
-              </div>
-            </>
-          )}
-
-          <Button
-            onClick={handlePublish}
-            disabled={!canPublish || createSlotsMutation.isPending}
-            className="w-full bg-[#071739] hover:bg-[#0e2a5a] text-white gap-2"
-          >
-            {createSlotsMutation.isPending ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <CalendarPlus className="w-4 h-4" />
-            )}
-            {repeatWeekly ? 'Publish Slots' : 'Publish Slot'}
-          </Button>
-        </div>
       </div>
 
       <DaySlotsDialog
