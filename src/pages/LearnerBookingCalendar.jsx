@@ -419,6 +419,7 @@ export default function LearnerBookingCalendar() {
             <MonthAvailabilityCalendar
               slotInstances={slotInstances}
               bookings={bookings}
+              rules={rules}
               onSlotClick={handleSlotClick}
               onBookingClick={handleBookingClick}
             />
