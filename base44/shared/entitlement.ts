@@ -41,6 +41,7 @@ export interface EntitlementRecord {
   status?: string;
   provider?: string;
   providerStatus?: string;
+  providerGivesAccess?: boolean;
   providerSubscriptionId?: string;
   providerProductId?: string;
   environment?: string;
@@ -92,6 +93,10 @@ export interface SubscriptionSummary {
   trial: boolean;
   reason: string;
   representations: number;
+  productId: string | null;
+  currentPeriodStartAt: string | null;
+  currentPeriodEndAt: string | null;
+  lastVerifiedAt: string | null;
 }
 
 export interface ProviderSummary {
@@ -414,6 +419,20 @@ export function evaluateRecord(
     return { ...verifiedBase, trial, endsAt, cancellationScheduled, reason: `status_${status}` };
   }
 
+  if (
+    (provider === 'apple' || provider === 'google') &&
+    record.providerGivesAccess !== undefined &&
+    record.providerGivesAccess !== true
+  ) {
+    return {
+      ...verifiedBase,
+      trial,
+      endsAt,
+      cancellationScheduled,
+      reason: 'provider_access_denied'
+    };
+  }
+
   if (endsAtMs <= nowMs) {
     return {
       ...verifiedBase,
@@ -496,6 +515,19 @@ export function resolveEntitlement({
       trial: group.verdict.trial,
       reason: group.verdict.reason,
       representations: group.count,
+      productId: group.verdict.verified &&
+        typeof group.record.providerProductId === 'string'
+        ? group.record.providerProductId
+        : null,
+      currentPeriodStartAt: group.verdict.verified
+        ? toIso(parseTime(group.record.currentPeriodStartAt))
+        : null,
+      currentPeriodEndAt: group.verdict.verified
+        ? toIso(parseTime(group.record.currentPeriodEndAt))
+        : null,
+      lastVerifiedAt: group.verdict.verified
+        ? toIso(parseTime(group.record.lastVerifiedAt))
+        : null,
       groupKey: key
     }))
     .sort((a, b) => (a.groupKey < b.groupKey ? -1 : a.groupKey > b.groupKey ? 1 : 0))
@@ -516,12 +548,14 @@ export function resolveEntitlement({
 
   // One rollup per provider, for callers that only need the provider verdict.
   const rollups = new Map<Provider, ProviderSummary>();
+
   for (const { verdict } of groups.values()) {
     const provider = verdict.provider as Provider;
     const current = rollups.get(provider);
+
     if (!current) {
-      rollups.set(provider, {
-        provider,
+      const initialSummary: ProviderSummary = {
+        provider: provider,
         grantsAccess: verdict.grantsAccess,
         status: verdict.status,
         endsAt: verdict.endsAt,
@@ -530,29 +564,48 @@ export function resolveEntitlement({
         reason: verdict.reason,
         recordId: verdict.recordId,
         subscriptions: 1
-      });
+      };
+
+      rollups.set(provider, initialSummary);
       continue;
     }
+
     const currentEnd = parseTime(current.endsAt) ?? 0;
     const candidateEnd = parseTime(verdict.endsAt) ?? 0;
-    const better = verdict.grantsAccess && !current.grantsAccess
-      ? true
-      : verdict.grantsAccess === current.grantsAccess && candidateEnd > currentEnd;
-    rollups.set(provider, {
-      ...(better
-        ? {
-            grantsAccess: verdict.grantsAccess,
-            status: verdict.status,
-            endsAt: verdict.endsAt,
-            cancellationScheduled: verdict.cancellationScheduled,
-            trial: verdict.trial,
-            reason: verdict.reason,
-            recordId: verdict.recordId
-          }
-        : {}),
-      provider,
+
+    const better =
+      verdict.grantsAccess && !current.grantsAccess
+        ? true
+        : verdict.grantsAccess === current.grantsAccess &&
+          candidateEnd > currentEnd;
+
+    const updatedSummary: ProviderSummary = {
+      provider: provider,
+      grantsAccess: better
+        ? verdict.grantsAccess
+        : current.grantsAccess,
+      status: better
+        ? verdict.status
+        : current.status,
+      endsAt: better
+        ? verdict.endsAt
+        : current.endsAt,
+      cancellationScheduled: better
+        ? verdict.cancellationScheduled
+        : current.cancellationScheduled,
+      trial: better
+        ? verdict.trial
+        : current.trial,
+      reason: better
+        ? verdict.reason
+        : current.reason,
+      recordId: better
+        ? verdict.recordId
+        : current.recordId,
       subscriptions: current.subscriptions + 1
-    });
+    };
+
+    rollups.set(provider, updatedSummary);
   }
 
   const providers = [...rollups.values()].sort((a, b) =>
