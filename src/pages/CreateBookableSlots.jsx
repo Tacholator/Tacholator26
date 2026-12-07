@@ -8,13 +8,11 @@ import { useToast } from '@/components/ui/use-toast';
 import { useInstructorSubscription } from '@/hooks/useInstructorSubscription';
 import InstructorMonthCalendar from '@/components/booking/InstructorMonthCalendar';
 import DaySlotsDialog from '@/components/booking/DaySlotsDialog';
-import ApplyDefaultDayDialog from '@/components/booking/ApplyDefaultDayDialog';
 import CreateBookableSlotModal from '@/components/booking/CreateBookableSlotModal';
 
 export default function CreateBookableSlots() {
   const [selectedDate, setSelectedDate] = useState(null);
   const [showDayDialog, setShowDayDialog] = useState(false);
-  const [showApplyDefaultDay, setShowApplyDefaultDay] = useState(false);
   const [showNewSlotModal, setShowNewSlotModal] = useState(false);
   const [newSlotDateTime, setNewSlotDateTime] = useState(null);
 
@@ -41,14 +39,6 @@ export default function CreateBookableSlots() {
   });
 
   const bookings = allBookings.filter(b => !b.isDeleted);
-
-  const { data: defaultDays = [] } = useQuery({
-    queryKey: ['defaultDay', user?.id],
-    queryFn: () => base44.entities.DefaultDay.filter({ instructorId: user.id }),
-    enabled: !!user?.id
-  });
-
-  const defaultDay = defaultDays[0];
 
   const { data: pupils = [] } = useQuery({
     queryKey: ['pupils', user?.id],
@@ -174,6 +164,20 @@ export default function CreateBookableSlots() {
     }
   });
 
+  const deleteSlotsMutation = useMutation({
+    mutationFn: async (slotsToDelete) => {
+      await Promise.all(slotsToDelete.map(slot => base44.entities.BookableSlotInstance.delete(slot.id)));
+      return slotsToDelete.length;
+    },
+    onSuccess: (count) => {
+      queryClient.invalidateQueries(['slotInstances']);
+      toast({ title: count === 1 ? 'Slot deleted' : `${count} slots deleted` });
+    },
+    onError: (error) => {
+      toast({ title: 'Could not delete slots', description: error.message, variant: 'destructive' });
+    }
+  });
+
   const openDay = (dateMoment) => {
     setSelectedDate(dateMoment.format('YYYY-MM-DD'));
     setShowDayDialog(true);
@@ -186,11 +190,6 @@ export default function CreateBookableSlots() {
   const handleCalendarCreateSlot = (isoDateTime) => {
     setNewSlotDateTime(moment(isoDateTime).format('YYYY-MM-DD HH:mm'));
     setShowNewSlotModal(true);
-  };
-
-  const handleApplyDefaultDay = () => {
-    setShowDayDialog(false);
-    setShowApplyDefaultDay(true);
   };
 
   const handleCreateCustom = () => {
@@ -270,19 +269,9 @@ export default function CreateBookableSlots() {
         onOpenChange={setShowDayDialog}
         date={selectedDate}
         slots={slotsForSelectedDate}
-        defaultDay={defaultDay}
-        onApplyDefaultDay={handleApplyDefaultDay}
-        onCreateCustom={handleCreateCustom}
-      />
-
-      <ApplyDefaultDayDialog
-        open={showApplyDefaultDay}
-        onOpenChange={setShowApplyDefaultDay}
-        defaultDay={defaultDay}
-        instructorId={user?.id}
-        slotInstances={slotInstances}
-        bookings={bookings}
-        initialDate={selectedDate}
+        onAddSlot={handleCreateCustom}
+        onDeleteSlots={(slotsToDelete) => deleteSlotsMutation.mutate(slotsToDelete)}
+        isDeleting={deleteSlotsMutation.isPending}
       />
 
       <CreateBookableSlotModal
