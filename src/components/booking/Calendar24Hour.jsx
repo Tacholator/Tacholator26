@@ -45,11 +45,14 @@ const ROW_PX = 22.5;
 
 const CANCELLED_STATUSES = [
   'cancelled',
-  'cancelled_by_pupil',
-  'cancelled_late_by_pupil',
   'cancelled_by_instructor',
   'declined_by_instructor'
 ];
+
+// Cancellations made by the pupil are hidden from the week/day grid entirely —
+// the slot they freed is shown as available again, and drawing the cancelled
+// booking beside it (or beside a re-confirmed lesson) is just noise.
+const PUPIL_CANCELLED_STATUSES = ['cancelled_by_pupil', 'cancelled_late_by_pupil'];
 
 export default function Calendar24Hour({
   viewMode = 'week',
@@ -188,6 +191,7 @@ export default function Calendar24Hour({
       // Bookings
       bookings.forEach(b => {
         if (b.isDeleted || b.status === 'deleted') return;
+        if (PUPIL_CANCELLED_STATUSES.includes(b.status)) return;
         const bs = moment(b.startAtUtc).local();
         const be = moment(b.endAtUtc).local();
         if (!bs.isSame(day, 'day') && !be.isSame(day, 'day')) {
