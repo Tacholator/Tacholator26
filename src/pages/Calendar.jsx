@@ -30,6 +30,7 @@ import LessonFormModal from '@/components/modals/LessonFormModal';
 import DiaryEntryModal from '@/components/modals/DiaryEntryModal';
 import LessonDetailsDrawer from '@/components/calendar/LessonDetailsDrawer';
 import Calendar24Hour from '@/components/booking/Calendar24Hour';
+import CalendarListView from '@/components/booking/CalendarListView';
 import InstructorMonthCalendar from '@/components/booking/InstructorMonthCalendar';
 import WorkingHoursModal from '@/components/booking/WorkingHoursModal';
 import PendingBookingsPanel from '@/components/booking/PendingBookingsPanel';
@@ -129,8 +130,14 @@ export default function Calendar() {
   });
 
   const { data: slotInstances = [] } = useQuery({
-    queryKey: ['slotInstances', currentUser?.id],
-    queryFn: () => base44.entities.BookableSlotInstance.filter({ instructorId: currentUser.id }),
+    queryKey: ['slotInstances', currentUser?.id, 'calendar'],
+    queryFn: () => base44.entities.BookableSlotInstance.filter({
+      instructorId: currentUser.id,
+      $or: [
+        { status: { $ne: 'available' } },
+        { startAtUtc: { $gt: new Date().toISOString() } }
+      ]
+    }),
     enabled: !!currentUser?.id
   });
 
@@ -705,9 +712,11 @@ export default function Calendar() {
       return m.isSameOrAfter(rangeStart) && m.isSameOrBefore(rangeEnd);
     };
 
-    // Map available slot instances into booking-like entries
+    // Legacy deletions released slots back to available. Never show those
+    // expired slots as lessons, including when revisiting a past day or month.
+    // Keep this guard as well as the server filter for cached/just-expired slots.
     const availableSlots = slotInstances
-      .filter(s => s.status === 'available' && inRange(s.startAtUtc))
+      .filter(s => s.status === 'available' && moment(s.startAtUtc).isAfter(moment()) && inRange(s.startAtUtc))
       .map(s => ({
         ...s,
         isSlot: true,
@@ -763,8 +772,8 @@ export default function Calendar() {
       }
     });
 
-    const cancelledStatuses = ['cancelled', 'cancelled_by_pupil', 'cancelled_late_by_pupil', 'declined_by_instructor', 'deleted'];
-    const matchingBookings = bookings.filter(b => inRange(b.startAtUtc) && !cancelledStatuses.includes(b.status));
+    const cancelledStatuses = ['cancelled', 'cancelled_by_instructor', 'cancelled_by_pupil', 'cancelled_late_by_pupil', 'declined_by_instructor', 'deleted'];
+    const matchingBookings = bookings.filter(b => !b.isDeleted && !b.deletedAt && inRange(b.startAtUtc) && !cancelledStatuses.includes(b.status));
 
     return [...matchingBookings, ...availableSlots, ...closedEntries]
       .sort((a, b) => new Date(a.startAtUtc) - new Date(b.startAtUtc));
@@ -1006,170 +1015,25 @@ export default function Calendar() {
 
         {/* Calendar View */}
         {showListView ? (
-          <div className="bg-white rounded-2xl shadow-sm border p-4">
-            <div className="flex items-center justify-between mb-4 gap-3 flex-wrap">
-              <div className="flex items-center gap-2">
-                <Button variant="outline" size="icon" onClick={() => setCurrentDate(prev => prev.clone().subtract(1, 'month'))}>
-                  <ChevronLeft className="w-4 h-4" />
-                </Button>
-                <div className="text-center min-w-fit px-2">
-                  <h3 className="text-lg font-semibold text-slate-800 capitalize leading-tight">
-                    {currentDate.format('MMMM')}
-                  </h3>
-                  <span className="text-xs text-slate-400 capitalize">{viewMode}{availableOnly ? ' — Available Only' : ' — All Bookings'}</span>
-                </div>
-                <Button variant="outline" size="icon" onClick={() => setCurrentDate(prev => prev.clone().add(1, 'month'))}>
-                  <ChevronRight className="w-4 h-4" />
-                </Button>
-                <Button variant="outline" size="sm" onClick={() => setCurrentDate(moment())} className="ml-1">
-                  Today
-                </Button>
-              </div>
-              <span className="text-sm text-slate-500">
-                {(availableOnly ? filteredBookings.filter(b => b.isSlot) : filteredBookings).length} booking{filteredBookings.length !== 1 ? 's' : ''}
-              </span>
-            </div>
-            {(availableOnly ? filteredBookings.filter(b => b.isSlot) : filteredBookings).length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-16 text-center">
-                <CalendarCheck className="w-10 h-10 text-slate-300 mb-3" />
-                <p className="text-sm font-medium text-slate-500">No available slots found</p>
-                <p className="text-xs text-slate-400 mt-1">Available slots for this {viewMode} will appear here.</p>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {(availableOnly ? filteredBookings.filter(b => b.isSlot) : filteredBookings).map(booking => {
-                  const pupil = pupilMap[booking.pupilId];
-                  const startMoment = moment(booking.startAtUtc).local();
-                  const endMoment = moment(booking.endAtUtc).local();
-                  const bookingDateKey = startMoment.format('YYYY-MM-DD');
-                  const prevBooking = (availableOnly ? filteredBookings.filter(b => b.isSlot) : filteredBookings)[
-                    (availableOnly ? filteredBookings.filter(b => b.isSlot) : filteredBookings).indexOf(booking) - 1
-                  ];
-                  const prevDateKey = prevBooking ? moment(prevBooking.startAtUtc).local().format('YYYY-MM-DD') : null;
-                  const showDateHeader = !prevDateKey || prevDateKey !== bookingDateKey;
-                  const isToday = startMoment.isSame(moment(), 'day');
-                  const statusColors = {
-                    available: 'bg-amber-50 text-amber-700',
-                    closed: 'bg-lime-50 text-lime-700',
-                    pending: 'bg-orange-50 text-orange-700',
-                    reserved_pending_instructor: 'bg-yellow-50 text-yellow-700',
-                    reserved_pending: 'bg-yellow-50 text-yellow-700',
-                    confirmed: 'bg-lime-50 text-lime-700',
-                    in_progress: 'bg-emerald-50 text-emerald-700',
-                    completed: 'bg-stone-50 text-stone-600',
-                    cancelled: 'bg-rose-50 text-rose-700',
-                    cancelled_by_pupil: 'bg-red-50 text-red-700',
-                    cancelled_late_by_pupil: 'bg-pink-50 text-pink-700',
-                    declined_by_instructor: 'bg-rose-50 text-rose-800',
-                    no_show: 'bg-red-50 text-red-800',
-                  };
-                  const statusBadgeColors = {
-                    available: 'bg-amber-200 text-amber-800',
-                    closed: 'bg-lime-200 text-lime-800',
-                    pending: 'bg-orange-200 text-orange-800',
-                    reserved_pending_instructor: 'bg-yellow-200 text-yellow-800',
-                    reserved_pending: 'bg-yellow-200 text-yellow-800',
-                    confirmed: 'bg-lime-200 text-lime-800',
-                    in_progress: 'bg-emerald-200 text-emerald-800',
-                    completed: 'bg-stone-200 text-stone-700',
-                    cancelled: 'bg-rose-200 text-rose-800',
-                    cancelled_by_pupil: 'bg-red-200 text-red-800',
-                    cancelled_late_by_pupil: 'bg-pink-200 text-pink-800',
-                    declined_by_instructor: 'bg-rose-200 text-rose-900',
-                    no_show: 'bg-red-200 text-red-900',
-                  };
-                  const statusBorders = {
-                    available: 'border-l-amber-400',
-                    closed: 'border-l-lime-500',
-                    pending: 'border-l-orange-400',
-                    reserved_pending_instructor: 'border-l-yellow-400',
-                    reserved_pending: 'border-l-yellow-400',
-                    confirmed: 'border-l-lime-400',
-                    in_progress: 'border-l-emerald-400',
-                    completed: 'border-l-stone-400',
-                    cancelled: 'border-l-rose-400',
-                    cancelled_by_pupil: 'border-l-red-400',
-                    cancelled_late_by_pupil: 'border-l-pink-400',
-                    declined_by_instructor: 'border-l-rose-500',
-                    no_show: 'border-l-red-500',
-                  };
-                  const statusStyle = statusColors[booking.status] || 'bg-slate-50 text-slate-600';
-                  const badgeStyle = statusBadgeColors[booking.status] || 'bg-slate-200 text-slate-600';
-                  const borderStyle = statusBorders[booking.status] || 'border-l-slate-300';
-                  const statusLabel = booking.status.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
-
-                  return (
-                    <React.Fragment key={booking.id}>
-                      {showDateHeader && (
-                        <div className="flex items-center gap-3 pt-2 pb-1">
-                          <div className="flex flex-col items-center justify-center min-w-[48px]">
-                            <span className="text-xs font-bold uppercase text-[#F7B602]">{startMoment.format('ddd')}</span>
-                            <span className="text-xl font-bold text-[#071739]">{startMoment.format('DD')}</span>
-                          </div>
-                          <div className="flex-1 h-px bg-gradient-to-r from-slate-200 to-transparent" />
-                          <span className="text-xs font-medium text-slate-400 uppercase">{startMoment.format('MMMM YYYY')}</span>
-                          {isToday && (
-                            <Badge className="bg-[#F7B602] text-[#071739] text-xs">Today</Badge>
-                          )}
-                        </div>
-                      )}
-                      <div
-                        onClick={() => {
-                        if (booking.isClosed) {
-                          setShowCloseDayModal(true);
-                          return;
-                        }
-                        if (booking.isSlot) {
-                          setSelectedSlotInstance(booking);
-                          setShowSlotDetailsModal(true);
-                        } else {
-                          setSelectedBooking(booking);
-                          setShowBookingDetailsModal(true);
-                        }
-                      }}
-                      className={`flex items-center gap-4 p-3 rounded-xl border border-slate-100 border-l-4 ${borderStyle} ${statusStyle} hover:brightness-95 cursor-pointer transition-all`}
-                    >
-                      {/* Date block */}
-                      <div className="flex flex-col items-center justify-center min-w-[56px]">
-                        <span className="text-lg font-bold opacity-80">{startMoment.format('DD')}</span>
-                        <span className="text-xs opacity-60 uppercase">{startMoment.format('MMM')}</span>
-                      </div>
-
-                      <div className="w-px h-10 bg-current opacity-20" />
-
-                      {/* Time block */}
-                      <div className="flex flex-col items-center justify-center min-w-[55px]">
-                        <span className="text-sm font-bold opacity-90">{startMoment.format('HH:mm')}</span>
-                        <span className="text-xs opacity-60">{endMoment.format('HH:mm')}</span>
-                      </div>
-
-                      <div className="w-px h-10 bg-current opacity-20" />
-
-                      {/* Details */}
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-medium truncate">
-                            {booking.isClosed ? 'Calendar Closed' : booking.isSlot ? 'Available Slot' : pupil ? `${pupil.firstName} ${pupil.lastName}` : 'Unknown pupil'}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-3 mt-1">
-                          {booking.durationHours && (
-                            <span className="text-xs opacity-70">{Math.round(booking.durationHours * 10) / 10}h</span>
-                          )}
-                          {!booking.isSlot && booking.pickupLocation && (
-                            <span className="text-xs opacity-70 truncate">{booking.pickupLocation}</span>
-                          )}
-                        </div>
-                      </div>
-
-                      <Badge className={`shrink-0 text-xs ${badgeStyle}`}>{statusLabel}</Badge>
-                      </div>
-                    </React.Fragment>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+          <CalendarListView
+            entries={filteredBookings}
+            pupilMap={pupilMap}
+            availableOnly={availableOnly}
+            currentDate={currentDate}
+            viewMode={viewMode}
+            onDateChange={setCurrentDate}
+            onSelect={(booking) => {
+              if (booking.isClosed) {
+                setShowCloseDayModal(true);
+              } else if (booking.isSlot) {
+                setSelectedSlotInstance(booking);
+                setShowSlotDetailsModal(true);
+              } else {
+                setSelectedBooking(booking);
+                setShowBookingDetailsModal(true);
+              }
+            }}
+          />
         ) : viewMode === 'month' ? (
           <InstructorMonthCalendar
             slotInstances={slotInstances}
