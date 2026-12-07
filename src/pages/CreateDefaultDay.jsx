@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { base44 } from '@/api/base44Client';
@@ -15,7 +15,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { TimePicker } from '@/components/ui/TimePicker';
-import { ArrowLeft, CalendarDays, Loader2, Lock, Zap } from 'lucide-react';
+import { ArrowLeft, Loader2, Lock, Save, Zap } from 'lucide-react';
 import { useToast } from '@/components/ui/use-toast';
 import { useInstructorSubscription } from '@/hooks/useInstructorSubscription';
 import { generateDefaultDaySlots } from '@/lib/defaultDay';
@@ -49,7 +49,6 @@ const BREAK_OPTIONS = [
 ];
 
 export default function CreateDefaultDay() {
-  const [date, setDate] = useState(moment().format('YYYY-MM-DD'));
   const [startTime, setStartTime] = useState('09:00');
   const [durationMinutes, setDurationMinutes] = useState(60);
   const [lessonCount, setLessonCount] = useState(4);
@@ -70,20 +69,28 @@ export default function CreateDefaultDay() {
 
   const { hasValidSub } = useInstructorSubscription(user?.id);
 
-  const { data: slotInstances = [] } = useQuery({
-    queryKey: ['slotInstances', user?.id],
-    queryFn: () => base44.entities.BookableSlotInstance.filter({ instructorId: user.id }),
+  const { data: savedDays = [] } = useQuery({
+    queryKey: ['defaultDay', user?.id],
+    queryFn: () => base44.entities.DefaultDay.filter({ instructorId: user.id }),
     enabled: !!user?.id
   });
 
-  const { data: allBookings = [] } = useQuery({
-    queryKey: ['lessonBookings', user?.id],
-    queryFn: () => base44.entities.LessonBooking.filter({ instructorId: user.id }),
-    enabled: !!user?.id
-  });
+  const savedDay = savedDays[0];
+
+  useEffect(() => {
+    if (!savedDay) return;
+    if (savedDay.startTime) setStartTime(savedDay.startTime);
+    if (savedDay.finishTime) setFinishTime(savedDay.finishTime);
+    if (savedDay.durationMinutes) setDurationMinutes(savedDay.durationMinutes);
+    if (savedDay.lessonCount) setLessonCount(savedDay.lessonCount);
+    if (savedDay.gapMinutes !== undefined && savedDay.gapMinutes !== null) setGapMinutes(savedDay.gapMinutes);
+    setLunchEnabled(!!savedDay.lunchEnabled);
+    if (savedDay.lunchStart) setLunchStart(savedDay.lunchStart);
+    if (savedDay.lunchDurationMinutes) setLunchDuration(savedDay.lunchDurationMinutes);
+  }, [savedDay?.id]);
 
   const slots = useMemo(() => generateDefaultDaySlots({
-    date,
+    date: moment().format('YYYY-MM-DD'),
     startTime,
     durationMinutes,
     lessonCount,
@@ -92,57 +99,36 @@ export default function CreateDefaultDay() {
     lunchDurationMinutes: lunchDuration,
     gapMinutes,
     finishTime
-  }), [date, startTime, durationMinutes, lessonCount, lunchEnabled, lunchStart, lunchDuration, gapMinutes, finishTime]);
+  }), [startTime, durationMinutes, lessonCount, lunchEnabled, lunchStart, lunchDuration, gapMinutes, finishTime]);
 
-  const lunchEnd = lunchEnabled
-    ? moment(`2000-01-01 ${lunchStart}`, 'YYYY-MM-DD HH:mm').add(lunchDuration, 'minutes').format('HH:mm')
-    : null;
-
-  const publishMutation = useMutation({
+  const saveMutation = useMutation({
     mutationFn: async () => {
-      const clashingSlot = slotInstances.find(si => slots.some(s =>
-        moment(s.startAtUtc).isBefore(moment(si.endAtUtc)) &&
-        moment(s.endAtUtc).isAfter(moment(si.startAtUtc))
-      ));
-      if (clashingSlot) {
-        throw new Error(`This day overlaps an existing slot at ${moment(clashingSlot.startAtUtc).local().format('D MMM HH:mm')}.`);
-      }
-
-      const clashingBooking = allBookings.find(b => {
-        if (b.isDeleted) return false;
-        if (!['confirmed', 'in_progress', 'completed'].includes(b.status)) return false;
-        return slots.some(s =>
-          moment(s.startAtUtc).isBefore(moment(b.endAtUtc)) &&
-          moment(s.endAtUtc).isAfter(moment(b.startAtUtc))
-        );
-      });
-      if (clashingBooking) {
-        throw new Error(`This day overlaps a lesson at ${moment(clashingBooking.startAtUtc).local().format('D MMM HH:mm')}.`);
-      }
-
-      await base44.entities.BookableSlotInstance.bulkCreate(slots.map(s => ({
+      const payload = {
         instructorId: user.id,
-        startAtUtc: s.startAtUtc,
-        endAtUtc: s.endAtUtc,
-        status: 'available'
-      })));
-
-      return slots.length;
+        startTime,
+        finishTime,
+        durationMinutes,
+        lessonCount,
+        gapMinutes,
+        lunchEnabled,
+        lunchStart,
+        lunchDurationMinutes: lunchDuration
+      };
+      if (savedDay) return base44.entities.DefaultDay.update(savedDay.id, payload);
+      return base44.entities.DefaultDay.create(payload);
     },
-    onSuccess: (count) => {
-      queryClient.invalidateQueries(['slotInstances']);
+    onSuccess: () => {
+      queryClient.invalidateQueries(['defaultDay']);
       toast({
-        title: `${count} ${count === 1 ? 'slot' : 'slots'} published`,
-        description: moment(date).format('ddd D MMM') + ' is ready to book.'
+        title: 'Default day saved',
+        description: 'You can apply it to any date from your calendar.'
       });
       navigate('/Calendar');
     },
     onError: (error) => {
-      toast({ title: 'Default day not created', description: error.message, variant: 'destructive' });
+      toast({ title: 'Default day not saved', description: error.message, variant: 'destructive' });
     }
   });
-
-  const canPublish = slots.length > 0 && lessonCount > 0;
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 via-white to-teal-50/30 p-4 lg:p-8 pb-24 lg:pb-8">
@@ -157,7 +143,7 @@ export default function CreateDefaultDay() {
 
         <div className="mb-6">
           <h1 className="text-2xl lg:text-3xl font-bold text-slate-800">Create a Default Day</h1>
-          <p className="text-sm text-slate-500 mt-1">Set your day once and publish every lesson in it</p>
+          <p className="text-sm text-slate-500 mt-1">Save your standard day once, then apply it to any date from your calendar</p>
         </div>
 
         {!hasValidSub && (
@@ -261,20 +247,22 @@ export default function CreateDefaultDay() {
               requestedCount={lessonCount}
               lunchEnabled={lunchEnabled}
               lunchStart={lunchStart}
-              lunchEnd={lunchEnd}
+              lunchEnd={lunchEnabled
+                ? moment(`2000-01-01 ${lunchStart}`, 'YYYY-MM-DD HH:mm').add(lunchDuration, 'minutes').format('HH:mm')
+                : null}
               gapMinutes={gapMinutes}
             />
           </div>
 
           <Button
-            onClick={() => publishMutation.mutate()}
-            disabled={!canPublish || publishMutation.isPending}
+            onClick={() => saveMutation.mutate()}
+            disabled={slots.length === 0 || saveMutation.isPending || !user?.id}
             className="w-full bg-[#071739] hover:bg-[#0e2a5a] text-white gap-2"
           >
-            {publishMutation.isPending ? (
+            {saveMutation.isPending ? (
               <Loader2 className="w-4 h-4 animate-spin" />
             ) : (
-              <CalendarDays className="w-4 h-4" />
+              <Save className="w-4 h-4" />
             )}
             Create Default
           </Button>

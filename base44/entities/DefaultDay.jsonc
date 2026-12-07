@@ -1,0 +1,91 @@
+{
+  "name": "DefaultDay",
+  "type": "object",
+  "properties": {
+    "instructorId": {
+      "type": "string",
+      "description": "Reference to the instructor user ID"
+    },
+    "startTime": {
+      "type": "string",
+      "description": "Day start time in HH:mm format"
+    },
+    "finishTime": {
+      "type": "string",
+      "description": "Day finish time in HH:mm format"
+    },
+    "durationMinutes": {
+      "type": "number",
+      "default": 60,
+      "description": "Lesson duration in minutes"
+    },
+    "lessonCount": {
+      "type": "number",
+      "default": 4,
+      "description": "Number of lessons in the day"
+    },
+    "gapMinutes": {
+      "type": "number",
+      "default": 0,
+      "description": "Time kept free between lessons for planning and travel"
+    },
+    "lunchEnabled": {
+      "type": "boolean",
+      "default": true,
+      "description": "Whether the default day includes a break"
+    },
+    "lunchStart": {
+      "type": "string",
+      "description": "Break start time in HH:mm format"
+    },
+    "lunchDurationMinutes": {
+      "type": "number",
+      "default": 60,
+      "description": "Break length in minutes"
+    }
+  },
+  "required": [
+    "instructorId"
+  ],
+  "rls": {
+    "create": {
+      "data.instructorId": "{{user.id}}"
+    },
+    "read": {
+      "$or": [
+        {
+          "data.instructorId": "{{user.id}}"
+        },
+        {
+          "user_condition": {
+            "role": "admin"
+          }
+        }
+      ]
+    },
+    "update": {
+      "$or": [
+        {
+          "data.instructorId": "{{user.id}}"
+        },
+        {
+          "user_condition": {
+            "role": "admin"
+          }
+        }
+      ]
+    },
+    "delete": {
+      "$or": [
+        {
+          "data.instructorId": "{{user.id}}"
+        },
+        {
+          "user_condition": {
+            "role": "admin"
+          }
+        }
+      ]
+    }
+  }
+}

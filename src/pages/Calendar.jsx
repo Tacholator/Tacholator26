@@ -13,7 +13,8 @@ import {
   Settings,
   Clock,
   Lock,
-  Zap
+  Zap,
+  Wand2
 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
@@ -40,6 +41,7 @@ import SlotDetailsModal from '@/components/booking/SlotDetailsModal';
 import BookingDetailsModal from '@/components/booking/BookingDetailsModal';
 import InstructorScheduleLessonModal from '@/components/booking/InstructorScheduleLessonModal';
 import CloseDayModal from '@/components/booking/CloseDayModal';
+import ApplyDefaultDayDialog from '@/components/booking/ApplyDefaultDayDialog';
 import { useToast } from '@/components/ui/use-toast';
 import { useInstructorSubscription } from '@/hooks/useInstructorSubscription';
 import SubscriptionReminderBanner from '@/components/subscription/SubscriptionReminderBanner';
@@ -72,6 +74,7 @@ export default function Calendar() {
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showWorkingHoursModal, setShowWorkingHoursModal] = useState(false);
   const [showCreateSlotModal, setShowCreateSlotModal] = useState(false);
+  const [showApplyDefaultDay, setShowApplyDefaultDay] = useState(false);
   const [selectedSlotDateTime, setSelectedSlotDateTime] = useState(null);
   const [createSlotInitialType, setCreateSlotInitialType] = useState('personal');
   const [showSlotDetailsModal, setShowSlotDetailsModal] = useState(false);
@@ -139,6 +142,14 @@ export default function Calendar() {
     queryFn: () => base44.entities.BookableSlotTemplate.filter({ instructorId: currentUser.id }),
     enabled: !!currentUser?.id
   });
+
+  const { data: defaultDays = [] } = useQuery({
+    queryKey: ['defaultDay', currentUser?.id],
+    queryFn: () => base44.entities.DefaultDay.filter({ instructorId: currentUser.id }),
+    enabled: !!currentUser?.id
+  });
+
+  const defaultDay = defaultDays[0];
 
   const { data: calendarEvents = [] } = useQuery({
     queryKey: ['calendarEvents', currentUser?.id],
@@ -894,6 +905,15 @@ export default function Calendar() {
               <Button
                 variant="outline"
                 size="icon"
+                onClick={() => setShowApplyDefaultDay(true)}
+                className="bg-white shadow-md"
+                title="Apply default day"
+              >
+                <Wand2 className="w-4 h-4" />
+              </Button>
+              <Button
+                variant="outline"
+                size="icon"
                 onClick={() => setShowSettingsModal(true)}
                 className="bg-white shadow-md"
               >
@@ -954,6 +974,15 @@ export default function Calendar() {
               </Button>
             )}
             
+            <Button
+              variant="outline"
+              onClick={() => setShowApplyDefaultDay(true)}
+              className="hidden sm:inline-flex gap-2"
+            >
+              <Wand2 className="w-4 h-4" />
+              Default day
+            </Button>
+
             <Button
               variant="outline"
               size="icon"
@@ -1375,6 +1404,15 @@ export default function Calendar() {
         onDelete={(event) => deleteCalendarEventMutation.mutate(event.id)}
         isSaving={updateCalendarEventMutation.isPending}
         isDeleting={deleteCalendarEventMutation.isPending}
+      />
+
+      <ApplyDefaultDayDialog
+        open={showApplyDefaultDay}
+        onOpenChange={setShowApplyDefaultDay}
+        defaultDay={defaultDay}
+        instructorId={currentUser?.id}
+        slotInstances={slotInstances}
+        bookings={bookings}
       />
 
       <AlertDialog open={showDeleteDialog} onOpenChange={setShowDeleteDialog}>
