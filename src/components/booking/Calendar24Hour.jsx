@@ -12,7 +12,8 @@ const SLOT_COLORS = {
   cancelled: '#FFCC80',
   no_show: '#FF8A80',
   unavailable: '#FFB3B3',
-  closed: '#E2F35E',
+  closed: '#FECACA',
+  closed_background: '#FEF2F2',
   outside_working_hours: '#E8E8E8',
   reserved_pending: '#B39DDB',
   reserved_confirmed_other: '#F2F2F2'
@@ -147,7 +148,7 @@ export default function Calendar24Hour({
       const cs = moment(closedRule.startTimeLocal, 'HH:mm');
       const ce = moment(closedRule.endTimeLocal, 'HH:mm');
       if (slotStart.isSameOrAfter(cs) && slotStart.isBefore(ce)) {
-        return 'outside_working_hours';
+        return 'closed';
       }
     }
 
@@ -342,12 +343,12 @@ export default function Calendar24Hour({
   const borderColors = {
     available: '#2E7D32', reserved_pending: '#5E35B1', confirmed: '#1565C0',
     confirmed_test: '#8B7355', completed: '#757575', cancelled: '#F57C00',
-    no_show: '#D32F2F', unavailable: '#D32F2F', closed: '#8B9A0A', personal: '#475569'
+    no_show: '#D32F2F', unavailable: '#D32F2F', closed: '#F87171', personal: '#475569'
   };
   const accentColors = {
     available: '#1B5E20', reserved_pending: '#4527A0', confirmed: '#0D47A1',
     confirmed_test: '#6B5840', completed: '#616161', cancelled: '#E65100',
-    no_show: '#C62828', unavailable: '#C62828', closed: '#6B7A08', personal: '#334155'
+    no_show: '#C62828', unavailable: '#C62828', closed: '#B91C1C', personal: '#334155'
   };
 
   const renderBlock = (block, day) => {
@@ -519,7 +520,7 @@ export default function Calendar24Hour({
                         key={i}
                         onClick={() => bgClick && handleBackgroundClick(day, t)}
                         className={`border-b ${bgClick && isInstructor ? 'cursor-pointer' : 'cursor-default'}`}
-                        style={{ height: ROW_PX, backgroundColor: SLOT_COLORS[bg] }}
+                        style={{ height: ROW_PX, backgroundColor: bg === 'closed' ? SLOT_COLORS.closed_background : SLOT_COLORS[bg] }}
                       />
                     );
                   })}
