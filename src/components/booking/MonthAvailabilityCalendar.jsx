@@ -335,13 +335,16 @@ export default function MonthAvailabilityCalendar({
 
       {/* Closed days — legend plus the driving test warning */}
       {monthClosedCount > 0 && (
-        <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 flex items-start gap-2">
-          <span
-            className="mt-0.5 inline-block w-4 h-4 shrink-0 rounded border border-rose-300 bg-rose-100"
-            style={CLOSED_STRIPES}
-          />
+        <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 space-y-1.5">
+          <div className="flex items-center gap-2">
+            <span
+              className="inline-block w-4 h-4 shrink-0 rounded border border-rose-300 bg-rose-100"
+              style={CLOSED_STRIPES}
+            />
+            <span className="text-[11px] sm:text-xs font-semibold text-rose-800">Closed</span>
+          </div>
           <p className="text-[11px] sm:text-xs font-medium text-rose-800 leading-snug">
-            Shaded days are closed by your instructor. Do not book any driving test on these days without contacting your instructor first.
+            Instructor unavailable for lessons or driving tests. Please contact your instructor before booking a test on these dates.
           </p>
         </div>
       )}
