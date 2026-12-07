@@ -176,11 +176,6 @@ export default function CreateDefaultDay() {
         )}
 
         <div className="bg-white rounded-2xl border border-slate-100 shadow-sm p-5 space-y-5">
-          <div className="space-y-2">
-            <Label>Day</Label>
-            <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-          </div>
-
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-2">
               <Label>Start time</Label>
@@ -281,7 +276,7 @@ export default function CreateDefaultDay() {
             ) : (
               <CalendarDays className="w-4 h-4" />
             )}
-            Publish {slots.length > 0 ? `${slots.length} ${slots.length === 1 ? 'Slot' : 'Slots'}` : 'Day'}
+            Create Default
           </Button>
         </div>
       </div>
