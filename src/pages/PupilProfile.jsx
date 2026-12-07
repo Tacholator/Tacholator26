@@ -352,14 +352,10 @@ export default function PupilProfile() {
         cancelledByRole: 'instructor'
       });
 
-      // Release slot instance if linked
-      const slotInstanceId = freshBooking.slotInstanceId;
-      if (slotInstanceId) {
-        await base44.entities.BookableSlotInstance.update(slotInstanceId, {
-          status: 'available',
-          bookingId: null,
-          reservedByPupilId: null
-        });
+      // Delete the linked slot instance so the removed lesson's time does not
+      // linger as phantom availability in the calendar's day/week views
+      if (freshBooking.slotInstanceId) {
+        await base44.entities.BookableSlotInstance.delete(freshBooking.slotInstanceId);
       }
 
       queryClient.invalidateQueries({ queryKey: ['pupilConfirmedBookings', pupilId] });

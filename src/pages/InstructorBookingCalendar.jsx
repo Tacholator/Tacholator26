@@ -346,13 +346,10 @@ export default function InstructorBookingCalendar() {
           status: 'deleted'
         });
 
-        // Free up the slot instance if linked
+        // Remove the slot instance so the deleted lesson's time is not left
+        // behind as phantom availability in the calendar's day/week views
         if (freshBooking.slotInstanceId) {
-          await base44.entities.BookableSlotInstance.update(freshBooking.slotInstanceId, {
-            status: 'available',
-            bookingId: null,
-            reservedByPupilId: null
-          });
+          await base44.entities.BookableSlotInstance.delete(freshBooking.slotInstanceId);
         }
 
         // If booking was confirmed, refund the charge to the pupil's balance

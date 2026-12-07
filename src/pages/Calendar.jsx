@@ -833,13 +833,10 @@ export default function Calendar() {
           });
         }
 
-        // If booking had a slot instance, restore it to available
+        // Remove the slot instance so the deleted lesson's time is not left
+        // behind as phantom availability in the day/week views
         if (booking.slotInstanceId) {
-          await base44.entities.BookableSlotInstance.update(booking.slotInstanceId, {
-            status: 'available',
-            bookingId: null,
-            reservedByPupilId: null
-          });
+          await base44.entities.BookableSlotInstance.delete(booking.slotInstanceId);
         }
       } else if (slotInstance && blockType === 'slotInstance') {
         // Delete slot instance directly (for available slots without bookings)

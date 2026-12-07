@@ -305,14 +305,11 @@ export default function BookingDetailsModal({
         cancelledByRole: 'instructor'
       });
 
-      // Release slot instance — use fresh booking's slotInstanceId
+      // Remove the slot instance so the deleted lesson's time is not left
+      // behind as phantom availability in the calendar's day/week views
       const slotInstanceId = slotInstance?.id || freshBooking2.slotInstanceId;
       if (slotInstanceId) {
-        await base44.entities.BookableSlotInstance.update(slotInstanceId, {
-          status: 'available',
-          bookingId: null,
-          reservedByPupilId: null
-        });
+        await base44.entities.BookableSlotInstance.delete(slotInstanceId);
       }
     },
     onSuccess: () => {
