@@ -1,0 +1,52 @@
+# Draft: install at .github/workflows/tacholator-build-ci.yml only after approval.
+# Build-only baseline; no deployment, production configuration or provider credentials.
+name: Tacholator independent web build
+
+'on':
+  push:
+    branches:
+      - ci/independent-web-build
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    name: Compile web app (no live configuration)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Verify source inputs
+        run: |
+          test -s package.json
+          test -s package-lock.json
+          test -s index.html
+          node --version
+          npm --version
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Compile without live application credentials
+        env:
+          VITE_REVENUECAT_ENABLED: 'false'
+        run: npm run build -- --logLevel info
+      - name: Verify build output
+        run: |
+          test -s dist/index.html
+          du -sh dist
+      # Existing lint/typecheck failures are known on the exported baseline.
+      # Diagnostic only: enabling them as release gates requires remediation.
+      - name: Lint baseline (diagnostic only)
+        continue-on-error: true
+        run: npm run lint
+      - name: Typecheck baseline (diagnostic only)
+        continue-on-error: true
+        run: npm run typecheck
