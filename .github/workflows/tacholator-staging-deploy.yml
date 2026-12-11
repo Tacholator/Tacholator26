@@ -1,0 +1,118 @@
+name: Tacholator staging preview
+
+'on':
+  push:
+    branches:
+      - ci/independent-web-build
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tacholator-staging-preview
+  cancel-in-progress: false
+
+jobs:
+  preview:
+    if: github.repository == 'Tacholator/Tacholator26' && github.ref == 'refs/heads/ci/independent-web-build'
+    name: Build and deploy protected preview
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment:
+      name: tacholator-staging
+      url: ${{ steps.deploy.outputs.url }}
+    env:
+      VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+      VERCEL_CLI_VERSION: '69.0.0'
+      VERCEL_TELEMETRY_DISABLED: '1'
+    steps:
+      - name: Checkout reviewed source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Verify isolated staging target
+        run: |
+          set -euo pipefail
+          test "$VERCEL_ORG_ID" = 'team_QGpChrYeqIq2iChiUL6K6FhX'
+          test "$VERCEL_PROJECT_ID" = 'prj_yQzzeuNpeCOnMIYhUwu3vi9JSQ1v'
+          test -s package-lock.json
+          test -s index.html
+          test ! -e vercel.json
+      - name: Install pinned Vercel CLI
+        run: npm install -g "vercel@${VERCEL_CLI_VERSION}"
+      - name: Pull preview project settings
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "${VERCEL_TOKEN:-}"
+          vercel pull --yes --environment=preview
+      - name: Configure disconnected hosting smoke test
+        run: |
+          set -euo pipefail
+          # This first preview is not a functional backend-connected environment.
+          # Refuse unexpected frontend configuration pulled from Vercel.
+          if grep -qsE '^[[:space:]]*(export[[:space:]]+)?VITE_' .vercel/.env.preview.local; then
+            echo "::error::Unexpected preview frontend configuration; review before deployment."
+            exit 1
+          fi
+          cat > vercel.json <<'JSON'
+          {
+            "framework": "vite",
+            "buildCommand": "npm run build -- --logLevel info",
+            "installCommand": "npm ci --no-audit --no-fund",
+            "outputDirectory": "dist",
+            "rewrites": [{"source": "/(.*)", "destination": "/index.html"}],
+            "headers": [
+              {"source": "/(.*)", "headers": [
+                {"key": "Content-Security-Policy", "value": "connect-src 'self'; form-action 'self'"}
+              ]}
+            ]
+          }
+          JSON
+      - name: Build preview in GitHub Actions
+        env:
+          VITE_BASE44_APP_ID: '000000000000000000000000'
+          VITE_BASE44_BACKEND_URL: 'https://example.invalid'
+          VITE_REVENUECAT_ENABLED: 'false'
+        run: vercel build
+      - name: Verify prebuilt frontend
+        run: |
+          set -euo pipefail
+          test -s .vercel/output/config.json
+          test -s .vercel/output/static/index.html
+          if [ -d .vercel/output/functions ]; then
+            test -z "$(find .vercel/output/functions -mindepth 1 -print -quit)"
+          fi
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const config = JSON.parse(fs.readFileSync(".vercel/output/config.json", "utf8"));
+            const protectedRoute = (config.routes || []).some(route =>
+              Object.entries(route.headers || {}).some(([key, value]) =>
+                key.toLowerCase() === "content-security-policy" && value.includes("connect-src")
+              )
+            );
+            if (!protectedRoute) throw new Error("Missing disconnected-preview CSP");
+          '
+          du -sh .vercel/output/static
+      - name: Deploy prebuilt preview only
+        id: deploy
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "${VERCEL_TOKEN:-}"
+          deployment_url="$(vercel deploy --prebuilt)"
+          DEPLOYMENT_URL="$deployment_url" node --input-type=module -e '
+            const value = process.env.DEPLOYMENT_URL;
+            const url = new URL(value);
+            if (url.protocol !== "https:" || url.origin !== value || !url.hostname.endsWith(".vercel.app")) process.exit(1);
+          '
+          printf 'url=%s\n' "$deployment_url" >> "$GITHUB_OUTPUT"
+          printf '### Protected staging preview\n%s\n' "$deployment_url" >> "$GITHUB_STEP_SUMMARY"
