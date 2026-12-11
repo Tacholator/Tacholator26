@@ -108,11 +108,20 @@ jobs:
         run: |
           set -euo pipefail
           test -n "${VERCEL_TOKEN:-}"
-          deployment_url="$(vercel deploy --prebuilt)"
+          deployment_url="$(vercel deploy --prebuilt --target=preview)"
           DEPLOYMENT_URL="$deployment_url" node --input-type=module -e '
             const value = process.env.DEPLOYMENT_URL;
             const url = new URL(value);
             if (url.protocol !== "https:" || url.origin !== value || !url.hostname.endsWith(".vercel.app")) process.exit(1);
+            const endpoint = new URL("https://api.vercel.com/v13/deployments/" + url.hostname);
+            endpoint.searchParams.set("teamId", process.env.VERCEL_ORG_ID);
+            const response = await fetch(endpoint, {headers: {Authorization: "Bearer " + process.env.VERCEL_TOKEN}, redirect: "error"});
+            if (!response.ok) throw new Error("Deployment verification request failed: " + response.status);
+            const deployment = await response.json();
+            if (deployment.readyState !== "READY" || ![null, "preview"].includes(deployment.target)) {
+              throw new Error("Deployment did not confirm a READY preview target");
+            }
+            console.log("Verified READY preview deployment");
           '
           printf 'url=%s\n' "$deployment_url" >> "$GITHUB_OUTPUT"
           printf '### Protected staging preview\n%s\n' "$deployment_url" >> "$GITHUB_STEP_SUMMARY"
