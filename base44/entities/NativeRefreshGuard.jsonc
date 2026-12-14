@@ -1,0 +1,55 @@
+{
+  "name": "NativeRefreshGuard",
+  "type": "object",
+  "properties": {
+    "scope": {
+      "type": "string",
+      "enum": [
+        "native_purchase_confirmation"
+      ]
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "idle",
+        "held"
+      ],
+      "default": "idle"
+    },
+    "ownerToken": {
+      "type": "string",
+      "default": ""
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0
+    },
+    "nextAllowedAtMs": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0
+    },
+    "claimedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "releasedAt": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "scope",
+    "state",
+    "ownerToken",
+    "version",
+    "nextAllowedAtMs"
+  ],
+  "rls": {
+    "create": false,
+    "read": false,
+    "update": false,
+    "delete": false
+  }
+}

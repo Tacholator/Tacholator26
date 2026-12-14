@@ -1,0 +1,54 @@
+{
+  "name": "NativeSubscriptionWriteGuard",
+  "type": "object",
+  "properties": {
+    "environment": {
+      "type": "string",
+      "enum": [
+        "production",
+        "sandbox"
+      ]
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "idle",
+        "held"
+      ],
+      "default": "idle"
+    },
+    "ownerToken": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0
+    },
+    "claimedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "releasedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "targetIdentity": {
+      "type": "string",
+      "default": ""
+    }
+  },
+  "required": [
+    "environment",
+    "state",
+    "ownerToken",
+    "version",
+    "targetIdentity"
+  ],
+  "rls": {
+    "create": false,
+    "read": false,
+    "update": false,
+    "delete": false
+  }
+}
